@@ -46,8 +46,10 @@ public class InstallationInventoryTest
             File.Delete(path);
             await inventory.RecordAsync(receipt);
             using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
                 Assert.ThrowsAsync(Is.InstanceOf<IOException>().Or.InstanceOf<UnauthorizedAccessException>(),
                     async () => await inventory.RecordAsync(receipt with { Version = "2.0" }));
+            }
 
             Assert.That(await inventory.FindAsync(receipt.Directory), Is.EqualTo(receipt));
         }
