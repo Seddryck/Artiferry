@@ -43,6 +43,66 @@ jobs:
           }
           "semver=$($version.SemVer)" >> $env:GITHUB_OUTPUT
 
+  package-branding:
+    name: Build and package branding
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up ImageMagick
+        shell: pwsh
+        run: |
+          $version = '7.1.2-29'
+          $asset = "ImageMagick-$version-portable-Q16-HDRI-x64.7z"
+          $checksum = 'b68e312b21556ae8872704e37df3c69cbdc0ea7100366bf823e7e3a1b69405bc'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $toolPath = Join-Path $env:RUNNER_TEMP 'artiferry-imagemagick'
+          Invoke-WebRequest "https://github.com/ImageMagick/ImageMagick/releases/download/$version/$asset" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'The ImageMagick archive does not match its expected SHA-256.'
+          }
+          & "$env:ProgramFiles/7-Zip/7z.exe" x $archive "-o$toolPath" -y
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not extract ImageMagick.'
+          }
+          $magick = Get-ChildItem -LiteralPath $toolPath -Filter magick.exe -File -Recurse | Select-Object -First 1
+          if (!$magick) {
+            throw 'Could not find the extracted magick.exe.'
+          }
+          $magick.DirectoryName >> $env:GITHUB_PATH
+
+      - name: Generate branding assets
+        shell: pwsh
+        env:
+          ARTIFERRY_VERSION: ${{ needs.version.outputs.semver }}
+        run: ./Build-Logo.ps1 -Version $env:ARTIFERRY_VERSION
+
+      - name: Verify tracked artwork
+        shell: pwsh
+        run: |
+          $trackedAssets = @{
+            'artiferry-logo.png' = 'artiferry-logo-coastal-470.png'
+            'artiferry-icon.png' = 'artiferry-icon-coastal-128.png'
+          }
+          foreach ($trackedName in $trackedAssets.Keys) {
+            $tracked = Get-FileHash "docs/assets/images/$trackedName"
+            $generated = Get-FileHash "artifacts/branding/$($trackedAssets[$trackedName])"
+            if ($tracked.Hash -ne $generated.Hash) {
+              throw "$trackedName is out of date. Refresh the tracked artwork as described in CONTRIBUTING.md."
+            }
+          }
+
+      - name: Upload branding package
+        uses: actions/upload-artifact@v7
+        with:
+          name: branding-assets
+          if-no-files-found: error
+          path: artifacts/branding/artiferry-branding-${{ needs.version.outputs.semver }}.zip
+
   validate:
     name: Build and test (${{ matrix.framework }})
     needs: version

@@ -1,5 +1,7 @@
 # Artiferry
 
+![Artiferry](docs/assets/images/artiferry-logo.png)
+
 [![CI](https://github.com/Seddryck/Artiferry/actions/workflows/ci.yml/badge.svg)](https://github.com/Seddryck/Artiferry/actions/workflows/ci.yml)
 
 Artiferry is a .NET library for installing and updating versioned ZIP artifacts.
