@@ -26,4 +26,14 @@ public sealed class ArtifactEntry
     public IReadOnlyList<ArtifactSource> Sources { get; }
 
     internal string? DefaultSource { get; }
+
+    public ArtifactSource GetSource(string? name = null)
+    {
+        var selected = name ?? DefaultSource;
+        if (selected is not null)
+            return Sources.FirstOrDefault(source => source.Name == selected)
+                ?? throw new KeyNotFoundException("The selected source is unavailable for this artifact.");
+
+        return Sources.Count == 1 ? Sources[0] : throw new InvalidOperationException("Select an artifact source explicitly.");
+    }
 }

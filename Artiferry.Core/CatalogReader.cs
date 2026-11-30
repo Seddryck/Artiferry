@@ -8,7 +8,10 @@ public sealed class CatalogReader
     private static readonly HttpClient SharedClient = new();
     private readonly HttpClient httpClient;
 
-    public CatalogReader() : this(SharedClient) { }
+    public CatalogReader()
+        : this(SharedClient)
+    {
+    }
 
     public CatalogReader(HttpClient httpClient)
         => this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
@@ -16,6 +19,12 @@ public sealed class CatalogReader
     public async Task<CatalogInspection> InspectAsync(
         CatalogSource source, CancellationToken cancellationToken = default)
         => (await LoadAsync(source, cancellationToken).ConfigureAwait(false)).Inspection;
+
+    public async Task<Catalog> ReadAsync(CatalogSource source, CancellationToken cancellationToken = default)
+    {
+        var result = await LoadAsync(source, cancellationToken).ConfigureAwait(false);
+        return result.Document is { } document ? new Catalog(document) : throw new CatalogReadException(result.Inspection);
+    }
 
     private async Task<(CatalogInspection Inspection, CatalogDocument? Document)> LoadAsync(
         CatalogSource source, CancellationToken cancellationToken)
@@ -53,8 +62,10 @@ public sealed class CatalogReader
         if (source.ExpectedSha256 is { } expected)
         {
             if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            {
                 return (new(source, CatalogInspectionStatus.IntegrityCheckFailed, CatalogIntegrity.Mismatch,
                     CatalogDiagnosticCode.DigestMismatch), null);
+            }
 
             integrity = CatalogIntegrity.Verified;
         }
