@@ -1,0 +1,148 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using OrasProject.Oras.Oci;
+using OrasProject.Oras.Registry.Remote;
+using OrasProject.Oras.Registry.Remote.Auth;
+
+namespace Artiferry.Core;
+
+public sealed class ArtifactFetcher
+{
+    private readonly Func<CancellationToken, Task<Stream>> openSource;
+    private readonly byte[] expectedDigest;
+
+    public ArtifactFetcher(ArtifactSource source)
+        : this(source, ArtifactSourceKind.FileZip)
+    {
+        openSource = _ => Task.FromResult<Stream>(File.OpenRead(source.Location));
+    }
+
+    public ArtifactFetcher(ArtifactSource source, HttpClient client)
+        : this(source, ArtifactSourceKind.HttpsZip)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        openSource = token => client.GetStreamAsync(source.Location, token);
+    }
+
+    public ArtifactFetcher(ArtifactSource source, IClient client)
+        : this(source, ArtifactSourceKind.Oci)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        var repository = new Repository(source.Location, client);
+        openSource = token => OpenOciAsync(repository, source, token);
+    }
+
+    private ArtifactFetcher(ArtifactSource source, ArtifactSourceKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Kind != kind)
+            throw new ArgumentException("The client is incompatible with the artifact source.", nameof(source));
+
+        if (source.ArchiveDigest is null || !source.ArchiveDigest.StartsWith("sha256:", StringComparison.Ordinal)
+            || source.ArchiveDigest.Length != 71 || !source.ArchiveDigest[7..].All(Uri.IsHexDigit))
+            throw new ArgumentException("The source requires an archive SHA-256 digest.", nameof(source));
+
+        Source = source;
+        expectedDigest = Convert.FromHexString(source.ArchiveDigest.AsSpan(7));
+        openSource = null!;
+    }
+
+    public ArtifactSource Source { get; }
+
+    public async Task<Stream> FetchAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        FileStream? staged = null;
+        try
+        {
+            await using (var input = await openSource(cancellationToken).ConfigureAwait(false))
+            {
+                staged = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()), FileMode.CreateNew,
+                    FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+                await input.CopyToAsync(staged, cancellationToken).ConfigureAwait(false);
+            }
+
+            staged.Position = 0;
+            var actualDigest = await SHA256.HashDataAsync(staged, cancellationToken).ConfigureAwait(false);
+            if (!actualDigest.AsSpan().SequenceEqual(expectedDigest))
+                throw new InvalidDataException("The archive SHA-256 digest does not match the catalog.");
+
+            cancellationToken.ThrowIfCancellationRequested();
+            staged.Position = 0;
+            var result = new VerifiedArchiveStream(staged);
+            staged = null;
+            return result;
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && Source.Kind != ArtifactSourceKind.FileZip)
+        {
+            throw new HttpRequestException("The artifact download timed out.", exception);
+        }
+        catch (HttpIOException exception)
+        {
+            throw new HttpRequestException("The artifact download was interrupted.", exception);
+        }
+        catch (OrasProject.Oras.Exceptions.NotFoundException exception)
+        {
+            throw new HttpRequestException("The OCI registry resource was not found.", exception, System.Net.HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            if (staged is not null)
+                await staged.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<Stream> OpenOciAsync(Repository repository, ArtifactSource source, CancellationToken token)
+    {
+        var manifestDigest = source.ManifestDigest
+            ?? throw new InvalidDataException("The OCI source is missing its manifest digest.");
+
+        try
+        {
+            var (_, manifest) = await repository.FetchAsync(manifestDigest, token).ConfigureAwait(false);
+            await using var manifestStream = manifest;
+            using var content = new MemoryStream();
+            await manifestStream.CopyToAsync(content, token).ConfigureAwait(false);
+            var bytes = content.ToArray();
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(manifestDigest[7..], StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The OCI manifest does not match its pinned digest.");
+
+            using var json = JsonDocument.Parse(bytes);
+            var layer = FindLayer(json.RootElement, source.ArchiveDigest);
+            return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("The OCI manifest is malformed.", exception);
+        }
+    }
+
+    private static Descriptor FindLayer(JsonElement manifest, string archiveDigest)
+    {
+        if (manifest.ValueKind != JsonValueKind.Object
+            || !manifest.TryGetProperty("schemaVersion", out var schema)
+            || schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 2
+            || !manifest.TryGetProperty("layers", out var layers) || layers.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("An OCI image manifest with layers is required.");
+
+        Descriptor? match = null;
+        foreach (var layer in layers.EnumerateArray())
+        {
+            if (layer.ValueKind != JsonValueKind.Object || !layer.TryGetProperty("digest", out var digest)
+                || digest.ValueKind != JsonValueKind.String
+                || !string.Equals(archiveDigest, digest.GetString(), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (match is not null
+                || !layer.TryGetProperty("mediaType", out var mediaType) || mediaType.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(mediaType.GetString())
+                || !layer.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number
+                || !size.TryGetInt64(out var length) || length < 0)
+                throw new InvalidDataException("The OCI manifest does not identify a unique, valid archive layer.");
+
+            match = new Descriptor { Digest = archiveDigest, MediaType = mediaType.GetString()!, Size = length };
+        }
+
+        return match ?? throw new InvalidDataException("The OCI manifest has no layer matching the archive digest.");
+    }
+}

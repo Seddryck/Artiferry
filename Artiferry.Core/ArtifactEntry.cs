@@ -31,8 +31,10 @@ public sealed class ArtifactEntry
     {
         var selected = name ?? DefaultSource;
         if (selected is not null)
+        {
             return Sources.FirstOrDefault(source => source.Name == selected)
                 ?? throw new KeyNotFoundException("The selected source is unavailable for this artifact.");
+        }
 
         return Sources.Count == 1 ? Sources[0] : throw new InvalidOperationException("Select an artifact source explicitly.");
     }
