@@ -36,3 +36,22 @@ To enable the repository hooks, install `@commitlint/cli` and
 `@commitlint/config-conventional`, make `commitlint` available on `PATH`,
 and run `git config --local core.hooksPath .githooks`. Restore the solution's
 dependencies before pushing so the StyleCop check can run without restoring.
+
+## Branding
+
+The grayscale source masks are in `assets/logo/layers`. Each mask uses white
+for coverage and black for transparency. Keep the existing canvas sizes to
+preserve alignment. The palettes are defined in `Build-Logo.ps1`.
+
+With PowerShell and ImageMagick 7 on your PATH, run `./Build-Logo.ps1` to render
+the coastal, black, and white logo and icon sets to `artifacts/branding`.
+Pass `-Version <semver>` to also produce a versioned ZIP.
+
+When changing the artwork, refresh the tracked README logo and NuGet icon using
+the same ImageMagick version as CI.
+
+```powershell
+./Build-Logo.ps1
+Copy-Item artifacts/branding/artiferry-logo-coastal-470.png docs/assets/images/artiferry-logo.png -Force
+Copy-Item artifacts/branding/artiferry-icon-coastal-128.png docs/assets/images/artiferry-icon.png -Force
+```

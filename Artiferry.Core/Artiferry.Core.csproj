@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>Artiferry</AssemblyName>
+    <PackageIcon>icon/artiferry.png</PackageIcon>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../docs/assets/images/artiferry-icon.png" Pack="true" PackagePath="icon/artiferry.png" />
     <InternalsVisibleTo Include="Artiferry.Core.Testing" />
     <PackageReference Include="OrasProject.Oras" Version="0.9.0" />
   </ItemGroup>
