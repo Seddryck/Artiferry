@@ -8,6 +8,7 @@ public sealed class ArtifactUpdater
     private static readonly IClient SharedOrasClient = new Client();
     private readonly Catalog catalog;
     private readonly InstallationInventory inventory;
+    private readonly ArtifactHostContext? hostContext;
     private readonly Func<ArtifactSource, ArtifactFetcher> createFetcher;
 
     public ArtifactUpdater(Catalog catalog, InstallationInventory inventory)
@@ -16,7 +17,19 @@ public sealed class ArtifactUpdater
     }
 
     public ArtifactUpdater(Catalog catalog, InstallationInventory inventory, Func<ArtifactSource, ArtifactFetcher> createFetcher)
+        : this(catalog, inventory, null, createFetcher)
     {
+    }
+
+    public ArtifactUpdater(Catalog catalog, InstallationInventory inventory, ArtifactHostContext hostContext)
+        : this(catalog, inventory, hostContext, CreateDefaultFetcher)
+    {
+    }
+
+    public ArtifactUpdater(Catalog catalog, InstallationInventory inventory, ArtifactHostContext? hostContext,
+        Func<ArtifactSource, ArtifactFetcher> createFetcher)
+    {
+        this.hostContext = hostContext;
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         this.createFetcher = createFetcher ?? throw new ArgumentNullException(nameof(createFetcher));
@@ -29,11 +42,18 @@ public sealed class ArtifactUpdater
             ?? throw new KeyNotFoundException("The inventory has no receipt for the requested directory.");
 
         if (string.IsNullOrEmpty(targetVersion))
-            targetVersion = FindNewerStableVersion(current);
+        {
+            var rejected = new List<ArtifactCompatibilityResult>();
+            var latest = FindNewerStableVersion(current, rejected, cancellationToken);
+            return new(current, latest?.GetSource(), rejected.AsReadOnly());
+        }
 
-        var target = targetVersion is null || targetVersion == current.Version
-            ? null : catalog.GetArtifact(current.Artifact, targetVersion).GetSource();
-        return new(current, target);
+        var entry = catalog.GetArtifact(current.Artifact, targetVersion);
+        var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
+        if (!compatibility.IsCompatible)
+            throw new ArtifactCompatibilityException(compatibility);
+
+        return new(current, targetVersion == current.Version ? null : entry.GetSource());
     }
 
     public async Task<InstallationReceipt> ApplyAsync(UpdatePlan plan, CancellationToken cancellationToken = default)
@@ -90,7 +110,8 @@ public sealed class ArtifactUpdater
             : null;
     }
 
-    private string? FindNewerStableVersion(InstallationReceipt current)
+    private ArtifactEntry? FindNewerStableVersion(InstallationReceipt current, List<ArtifactCompatibilityResult> rejected,
+        CancellationToken cancellationToken)
     {
         if (!catalog.TryGetVersions(current.Artifact, out var candidates))
             return null;
@@ -99,19 +120,28 @@ public sealed class ArtifactUpdater
             ?? throw new InvalidOperationException("The installed version cannot be ordered. Specify a target version.");
 
         Version? latest = null;
-        string? target = null;
+        ArtifactEntry? target = null;
         foreach (var candidate in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var parsed = ParseVersion(candidate, out var prerelease);
             if (parsed is null || prerelease)
                 continue;
             if (parsed < installed || (parsed == installed && !installedPrerelease))
                 continue;
 
-            if (latest is null || parsed > latest || (parsed == latest && string.CompareOrdinal(candidate, target) < 0))
+            var entry = catalog.GetArtifact(current.Artifact, candidate);
+            var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
+            if (!compatibility.IsCompatible)
+            {
+                rejected.Add(compatibility);
+                continue;
+            }
+
+            if (latest is null || parsed > latest || (parsed == latest && string.CompareOrdinal(candidate, target!.Version) < 0))
             {
                 latest = parsed;
-                target = candidate;
+                target = entry;
             }
         }
 

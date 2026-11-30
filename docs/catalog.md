@@ -18,3 +18,24 @@ HTTPS ZIP and OCI. Its hosts and digests are illustrative.
 An offline catalog can use a `file-zip` source with a base such as
 `./archives` and a template such as `{id}-{version}.zip`. Relative bases
 are resolved against the directory of the catalog file.
+
+
+## Host requirements
+
+An artifact entry can declare an optional requirements array, expressed as
+`requires` in catalog 1.0. Entries without requirements are eligible on any
+host. All declared requirements must pass.
+
+- `dotnet-assembly` matches an assembly simple name and CLR assembly version
+  against a NuGet version range. For example, `[2.0.0,3.0.0)` includes 2.0.0
+  and excludes 3.0.0.
+- `dotnet-tfm` and `dotnet-rid` use `anyOf` lists. The host target framework
+  or runtime identifier must match one of the corresponding strings exactly.
+
+Supply the target framework, runtime identifier, and available assembly
+identities through `ArtifactHostContext`. Use `ArtifactCompatibility.Evaluate`
+to check an entry before fetching it, or pass the host context to
+`ArtifactUpdater`. Automatic planning chooses the newest compatible stable
+version and exposes skipped versions in `UpdatePlan.RejectedCandidates`.
+An incompatible explicit version raises `ArtifactCompatibilityException`.
+Entries with requirements need a host context to be eligible.

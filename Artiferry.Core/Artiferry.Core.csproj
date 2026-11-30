@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Artiferry.Core.Testing" />
+    <PackageReference Include="NuGet.Versioning" Version="7.9.0" />
     <PackageReference Include="OrasProject.Oras" Version="0.9.0" />
   </ItemGroup>
 </Project>

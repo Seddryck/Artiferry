@@ -86,6 +86,7 @@ public sealed class ArtifactMirror
                 version = entry.Version,
                 digests = new { archive = entry.ArchiveDigest },
                 metadata = entry.Metadata,
+                requires = entry.Requirements.Count == 0 ? null : entry.Requirements.Select(requirement => requirement.Definition),
             }),
         };
 

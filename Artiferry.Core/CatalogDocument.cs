@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using NuGet.Versioning;
 
 namespace Artiferry.Core;
 
@@ -70,7 +71,45 @@ internal sealed partial class CatalogDocument
                 source.Kind == ArtifactSourceKind.Oci ? manifestDigest : null));
         }
 
-        return new(id, version, archiveDigest, metadata, locations, defaultSource);
+        return new(id, version, archiveDigest, metadata, locations, defaultSource, ReadRequirements(item));
+    }
+
+    private static IReadOnlyList<ArtifactRequirement> ReadRequirements(JsonElement item)
+    {
+        if (!item.TryGetProperty("requires", out var array))
+            return Array.Empty<ArtifactRequirement>();
+
+        var requirements = new List<ArtifactRequirement>();
+        foreach (var value in RequireKind(array, JsonValueKind.Array, "requires").EnumerateArray())
+        {
+            var definition = RequireKind(value, JsonValueKind.Object, "requirement");
+            var kind = Text(definition, "type") switch
+            {
+                "dotnet-assembly" => ArtifactRequirementKind.DotNetAssembly,
+                "dotnet-tfm" => ArtifactRequirementKind.DotNetTargetFramework,
+                "dotnet-rid" => ArtifactRequirementKind.DotNetRuntimeIdentifier,
+                _ => throw new InvalidDataException("The catalog contains an unsupported artifact requirement."),
+            };
+
+            if (kind == ArtifactRequirementKind.DotNetAssembly)
+            {
+                var version = Text(definition, "version");
+                if (!VersionRange.TryParse(version, allowFloating: false, out var range))
+                    throw new InvalidDataException("An assembly requirement has an invalid version range.");
+
+                requirements.Add(new(kind, definition, Text(definition, "name"), version, range));
+                continue;
+            }
+
+            var choices = Property(definition, "anyOf", JsonValueKind.Array).EnumerateArray()
+                .Select(choice => RequireKind(choice, JsonValueKind.String, "anyOf choice").GetString()!).ToArray();
+            if (choices.Length == 0 || choices.Any(string.IsNullOrWhiteSpace))
+                throw new InvalidDataException("An anyOf requirement needs at least one nonempty choice.");
+
+            requirements.Add(new(kind, definition, anyOf: Array.AsReadOnly(choices)));
+        }
+
+        return requirements.AsReadOnly();
     }
 
     private static SourceDefinition ReadSource(JsonElement source, string? directory)

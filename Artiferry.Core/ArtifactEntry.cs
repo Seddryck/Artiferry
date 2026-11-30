@@ -5,12 +5,13 @@ namespace Artiferry.Core;
 public sealed class ArtifactEntry
 {
     internal ArtifactEntry(string artifact, string version, string archiveDigest, JsonElement? metadata,
-        List<ArtifactSource> sources, string? defaultSource)
+        List<ArtifactSource> sources, string? defaultSource, IReadOnlyList<ArtifactRequirement> requirements)
     {
         Artifact = artifact;
         Version = version;
         ArchiveDigest = archiveDigest;
         Metadata = metadata;
+        Requirements = requirements;
         Sources = sources.AsReadOnly();
         DefaultSource = defaultSource;
     }
@@ -22,6 +23,8 @@ public sealed class ArtifactEntry
     public string ArchiveDigest { get; }
 
     public JsonElement? Metadata { get; }
+
+    public IReadOnlyList<ArtifactRequirement> Requirements { get; }
 
     public IReadOnlyList<ArtifactSource> Sources { get; }
 
