@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Artiferry</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Artiferry.Core.Testing" />
+    <PackageReference Include="OrasProject.Oras" Version="0.9.0" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0",
+  "defaultSource": "releases",
+  "sources": {
+    "releases": {
+      "type": "https-zip",
+      "base": "https://releases.example/",
+      "template": "{id}-{version}.zip"
+    },
+    "oci": {
+      "type": "oci",
+      "base": "registry.example/artifacts",
+      "template": "{id}@{manifestDigest}"
+    }
+  },
+  "artifacts": [
+    {
+      "artifact": "sales-schema",
+      "version": "1.0",
+      "digests": {
+        "archive": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "manifest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  ]
+}
