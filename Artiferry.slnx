@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Artiferry.Core.Testing/Artiferry.Core.Testing.csproj" />
+  <Project Path="Artiferry.Core/Artiferry.Core.csproj" />
+</Solution>

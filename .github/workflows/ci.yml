@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+
+jobs:
+  version:
+    runs-on: windows-latest
+    outputs:
+      semver: ${{ steps.version.outputs.semver }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore local tools
+        run: dotnet tool restore
+
+      - name: Calculate version
+        id: version
+        shell: pwsh
+        run: |
+          $version = dotnet tool run dotnet-gitversion /output json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $version.SemVer) {
+            throw 'GitVersion did not calculate a semantic version.'
+          }
+          "semver=$($version.SemVer)" >> $env:GITHUB_OUTPUT
+
+  validate:
+    name: Build and test (${{ matrix.framework }})
+    needs: version
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - framework: net8.0
+            sdk-versions: |
+              8.0.x
+              10.0.x
+          - framework: net9.0
+            sdk-versions: |
+              9.0.x
+              10.0.x
+          - framework: net10.0
+            sdk-versions: 10.0.x
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ matrix.sdk-versions }}
+
+      - name: Build and test
+        shell: pwsh
+        env:
+          ARTIFERRY_VERSION: ${{ needs.version.outputs.semver }}
+          TARGET_FRAMEWORK: ${{ matrix.framework }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore Artiferry.slnx "-p:TargetFramework=$env:TARGET_FRAMEWORK"
+          dotnet build Artiferry.slnx --configuration Release --framework $env:TARGET_FRAMEWORK --no-restore "-p:Version=$env:ARTIFERRY_VERSION"
+          dotnet test Artiferry.slnx --configuration Release --framework $env:TARGET_FRAMEWORK --no-build --no-restore
