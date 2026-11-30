@@ -10,6 +10,7 @@ public sealed class ArtifactUpdater
     private readonly InstallationInventory inventory;
     private readonly ArtifactHostContext? hostContext;
     private readonly Func<ArtifactSource, ArtifactFetcher> createFetcher;
+    private readonly List<ArtifactValidation> validations = [];
 
     public ArtifactUpdater(Catalog catalog, InstallationInventory inventory)
         : this(catalog, inventory, CreateDefaultFetcher)
@@ -33,6 +34,14 @@ public sealed class ArtifactUpdater
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
         this.createFetcher = createFetcher ?? throw new ArgumentNullException(nameof(createFetcher));
+    }
+
+    public ArtifactUpdater AddValidation(ArtifactValidation validation)
+    {
+        ArgumentNullException.ThrowIfNull(validation);
+        lock (validations)
+            validations.Add(validation);
+        return this;
     }
 
     public async Task<UpdatePlan> PlanAsync(
@@ -73,6 +82,11 @@ public sealed class ArtifactUpdater
             throw new InvalidOperationException("The fetcher must use the source selected in the update plan.");
 
         var installer = new ArtifactInstaller(fetcher);
+        lock (validations)
+        {
+            foreach (var validation in validations)
+                installer.AddValidation(validation);
+        }
         var receipt = await installer.InstallAsync(plan.Current.Directory, replaceExisting: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         try
