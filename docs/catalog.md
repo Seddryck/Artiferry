@@ -63,3 +63,24 @@ The constructor accepting the ORAS SDK's concrete authenticated `Client`
 adapts its credential and access token providers to Artiferry's transport.
 Applications using a custom ORAS `IClient` should migrate to
 `OciRegistryClient`.
+
+### Custom OCI manifest validation
+
+Register application-specific checks on the fetcher. Each receives the
+complete read-only manifest JSON after digest verification and before any
+request for the archive blob.
+
+```csharp
+var fetcher = new ArtifactFetcher(source, new OciRegistryClient())
+    .AddOciManifestValidation(
+        manifest => manifest.TryGetProperty("artifactType", out var type)
+            && type.ValueKind == JsonValueKind.String
+            && type.GetString() == "application/vnd.duburl.connector.v1",
+        "artifact-type",
+        "Expected a DubUrl connector pack.");
+```
+
+Use the `OciManifestValidation` overload for asynchronous checks or to report
+multiple violations, including checks on nested extension fields. A failed
+check throws `ArtifactValidationException` with the reported codes and
+messages. The ZIP blob is requested only if all checks pass.

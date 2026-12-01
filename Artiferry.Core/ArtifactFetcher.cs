@@ -11,6 +11,7 @@ public sealed class ArtifactFetcher
 {
     private readonly Func<CancellationToken, Task<Stream>> openSource;
     private readonly byte[] expectedDigest;
+    private readonly List<OciManifestValidation> ociManifestValidations = [];
 
     public ArtifactFetcher(ArtifactSource source)
         : this(source, ArtifactSourceKind.FileZip)
@@ -54,6 +55,29 @@ public sealed class ArtifactFetcher
     }
 
     public ArtifactSource Source { get; }
+
+    /// <summary>Adds a custom validation to run on the verified OCI manifest before requesting its archive blob.</summary>
+    public ArtifactFetcher AddOciManifestValidation(OciManifestValidation validation)
+    {
+        ArgumentNullException.ThrowIfNull(validation);
+        if (Source.Kind != ArtifactSourceKind.Oci)
+            throw new InvalidOperationException("OCI manifest validation requires an OCI source.");
+
+        lock (ociManifestValidations)
+            ociManifestValidations.Add(validation);
+        return this;
+    }
+
+    /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
+    public ArtifactFetcher AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+
+        return AddOciManifestValidation((manifest, _) => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(
+            predicate(manifest) ? [] : [new ArtifactViolation(code, message)]));
+    }
 
     public async Task<Stream> FetchAsync(CancellationToken cancellationToken = default)
     {
@@ -103,8 +127,12 @@ public sealed class ArtifactFetcher
         }
     }
 
-    private static async Task<Stream> OpenOciAsync(Repository repository, ArtifactSource source, CancellationToken token)
+    private async Task<Stream> OpenOciAsync(Repository repository, ArtifactSource source, CancellationToken token)
     {
+        OciManifestValidation[] callbacks;
+        lock (ociManifestValidations)
+            callbacks = ociManifestValidations.ToArray();
+
         var manifestDigest = source.ManifestDigest
             ?? throw new InvalidDataException("The OCI source is missing its manifest digest.");
 
@@ -121,6 +149,7 @@ public sealed class ArtifactFetcher
 
             using var json = JsonDocument.Parse(bytes);
             layer = FindLayer(json.RootElement, source.ArchiveDigest);
+            await ValidateOciManifestAsync(json.RootElement, callbacks, token).ConfigureAwait(false);
         }
         catch (JsonException exception)
         {
@@ -132,6 +161,32 @@ public sealed class ArtifactFetcher
         }
 
         return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
+    }
+
+    private static async Task ValidateOciManifestAsync(
+        JsonElement manifest, OciManifestValidation[] callbacks, CancellationToken token)
+    {
+        if (callbacks.Length == 0)
+            return;
+
+        var violations = new List<ArtifactViolation>();
+        for (var index = 0; index < callbacks.Length; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var findings = await callbacks[index](manifest, token).ConfigureAwait(false);
+                violations.AddRange(findings);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                violations.Add(new("validation-error", $"OCI manifest validation {index + 1} failed: {exception.Message}"));
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (violations.Count > 0)
+            throw new ArtifactValidationException(violations);
     }
 
     private static Descriptor FindLayer(JsonElement manifest, string archiveDigest)
