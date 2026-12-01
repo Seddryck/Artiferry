@@ -38,11 +38,16 @@ public sealed class InstallationInventory
     {
         var key = DirectoryPaths.Normalize(directory);
         await using var lease = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (!entries.Remove(key))
+        return await RemoveUnderLockAsync(key, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<bool> RemoveUnderLockAsync(string directory, CancellationToken token)
+    {
+        var entries = await ReadAsync(token).ConfigureAwait(false);
+        if (!entries.Remove(directory))
             return false;
 
-        await SaveAsync(entries.Values, cancellationToken).ConfigureAwait(false);
+        await SaveAsync(entries.Values, token).ConfigureAwait(false);
         return true;
     }
 
@@ -67,13 +72,18 @@ public sealed class InstallationInventory
     internal async Task RecordUnderLockAsync(InstallationReceipt receipt, CancellationToken token)
     {
         receipt = Normalize(receipt);
-        var relative = Path.GetRelativePath(receipt.Directory, path);
-        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new ArgumentException("Keep the inventory file outside the installation directory.", nameof(receipt));
+        EnsureOutsideInstallation(receipt.Directory);
 
         var entries = await ReadAsync(token).ConfigureAwait(false);
         entries[receipt.Directory] = receipt;
         await SaveAsync(entries.Values, token).ConfigureAwait(false);
+    }
+
+    internal void EnsureOutsideInstallation(string directory)
+    {
+        var relative = Path.GetRelativePath(directory, path);
+        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new ArgumentException("Keep the inventory file outside the installation directory.", nameof(directory));
     }
 
     private static bool IsLockContention(IOException exception)

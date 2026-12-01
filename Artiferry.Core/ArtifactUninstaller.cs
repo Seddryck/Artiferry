@@ -1,0 +1,54 @@
+namespace Artiferry.Core;
+
+/// <summary>Removes the installation identified by a current inventory receipt.</summary>
+public sealed class ArtifactUninstaller(InstallationInventory inventory)
+{
+    private readonly InstallationInventory inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
+
+    /// <summary>Returns true after removing the receipt, including when its directory was already missing.</summary>
+    /// <returns>False if the directory has no inventory receipt.</returns>
+    public async Task<bool> UninstallAsync(InstallationReceipt receipt, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        ArgumentException.ThrowIfNullOrWhiteSpace(receipt.Directory);
+        if (!Path.IsPathFullyQualified(receipt.Directory))
+            throw new ArgumentException("An installation receipt requires an absolute directory.", nameof(receipt));
+
+        var directory = DirectoryPaths.Normalize(receipt.Directory);
+        await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+        var current = await inventory.FindAsync(directory, cancellationToken).ConfigureAwait(false);
+        if (current is null)
+            return false;
+
+        if (current != (receipt with { Directory = current.Directory }))
+            throw new InvalidOperationException("The uninstall receipt is stale. Read the current receipt before uninstalling.");
+
+        directory = current.Directory;
+        if (Path.GetDirectoryName(directory) is null)
+            throw new IOException("An installation directory cannot be a filesystem root.");
+        inventory.EnsureOutsideInstallation(directory);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (DirectoryIsPresent(directory))
+            Directory.Delete(directory, recursive: true);
+
+        // Finish recording the removal after deleting the files.
+        return await inventory.RemoveUnderLockAsync(directory, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static bool DirectoryIsPresent(string directory)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(directory);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new IOException("The installation path is not a regular directory.");
+
+            return true;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+}
