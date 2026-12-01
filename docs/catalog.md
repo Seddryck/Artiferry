@@ -84,3 +84,41 @@ Use the `OciManifestValidation` overload for asynchronous checks or to report
 multiple violations, including checks on nested extension fields. A failed
 check throws `ArtifactValidationException` with the reported codes and
 messages. The ZIP blob is requested only if all checks pass.
+
+## Building a signed connector snapshot
+
+`ConnectorCatalogBuilder` packages the top-level `.zip` files in a directory
+into a new snapshot. It uses the DubUrl connector pack convention of a root
+`provider-pack.json` in each ZIP.
+
+```csharp
+var builder = new ConnectorCatalogBuilder();
+var snapshot = await builder.BuildAsync(
+    inputDirectory, outputDirectory, signingKey, "publisher-2026", cancellationToken);
+```
+
+Pass a caller-owned RSA private key and a key ID accepted by
+[the detached signature format](catalog-signatures.md). The output contains
+`catalog.json`, `catalog.json.sig`, and `archives/{id}/{version}.zip`. The catalog
+uses a relative `file-zip` source, so the snapshot can be moved as a unit.
+
+| Connector manifest field | Catalog mapping |
+| --- | --- |
+| `provider` and `version` | `artifact` and `version`. Versions of one provider can appear together. |
+| `dubUrlApiRange` | `dotnet-assembly` requirement for `DubUrl.Core`. A plain version is exact and `*` omits this requirement. |
+| `targetFrameworks` and `runtimeIdentifiers` | Lowercase `dotnet-tfm` and `dotnet-rid` choices. An empty RID list omits the RID requirement. |
+| Manifest properties | Copied into `metadata`, omitting `downloadUri`, `sha256`, and `catalogProvenance`. |
+| Staged ZIP bytes | SHA-256 digest in `digests.archive`. |
+
+The builder checks ZIP entry paths and contents and verifies that `assembly`,
+`driverAssembly` (defaulting to `<driver>.dll`), and all
+`implementationAssemblies` name files in the archive. Duplicate provider and
+version paths are rejected, including case-only collisions. An existing output
+path is rejected. Artiferry publishes the directory after validating all ZIPs
+and signing the catalog, so a failed or canceled build leaves the requested
+snapshot path unpublished.
+
+To consume the snapshot, verify the signature against the catalog bytes and a
+trusted key, then pass the same bytes and the snapshot directory to
+`CatalogReader.ReadAsync`. Resolve an artifact's local source and pass it to
+`ArtifactFetcher` to verify its ZIP against the catalog digest.

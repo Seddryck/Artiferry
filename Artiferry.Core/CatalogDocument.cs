@@ -187,8 +187,11 @@ internal sealed partial class CatalogDocument
         return false;
     }
 
+    internal static bool IsPathComponent(string value)
+        => TemplateComponent().IsMatch(value) && value is not ("." or "..");
+
     private static string PathComponent(string value)
-        => TemplateComponent().IsMatch(value) && value is not ("." or "..")
+        => IsPathComponent(value)
             ? value : throw new InvalidDataException("An artifact ID or version is invalid in a source path.");
 
     private static string Digest(JsonElement parent, string name)
