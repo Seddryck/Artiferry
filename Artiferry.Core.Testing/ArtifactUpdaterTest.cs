@@ -55,7 +55,7 @@ public class ArtifactUpdaterTest
         var updater = new ArtifactUpdater(catalog, inventory);
 
         var plan = await updater.PlanAsync(destination);
-        Assert.ThrowsAsync<InvalidDataException>(async () => await updater.ApplyAsync(plan));
+        Assert.ThrowsAsync<ArtifactArchiveException>(async () => await updater.ApplyAsync(plan));
 
         Assert.That(await inventory.FindAsync(destination), Is.EqualTo(current));
         Assert.That(File.ReadAllText(Path.Combine(destination, "old.txt")), Is.EqualTo("old"));

@@ -30,7 +30,7 @@ public class ArtifactFetcherTest
 
         Assert.That(File.Exists(backing), Is.False);
         await File.WriteAllBytesAsync(archive, [4, 5]);
-        Assert.ThrowsAsync<InvalidDataException>(async () => await new ArtifactFetcher(source).FetchAsync());
+        Assert.ThrowsAsync<ArtifactArchiveException>(async () => await new ArtifactFetcher(source).FetchAsync());
         File.Delete(archive);
         Assert.ThrowsAsync<FileNotFoundException>(async () => await new ArtifactFetcher(source).FetchAsync());
     }
@@ -51,8 +51,9 @@ public class ArtifactFetcherTest
         Assert.Throws<ArgumentException>(() => new ArtifactFetcher(missingDigest, client));
     }
 
-    [Test]
-    public async Task Fetch_Oci_SelectsLayerByArchiveDigest()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Fetch_Oci_SelectsLayerAndVerifiesBlob(bool mismatch)
     {
         byte[] archive = [1, 2, 3];
         var archiveDigest = Digest(archive);
@@ -74,7 +75,7 @@ public class ArtifactFetcherTest
             var isManifest = path.Contains("/manifests/", StringComparison.Ordinal);
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(isManifest ? manifest : archive),
+                Content = new ByteArrayContent(isManifest ? manifest : mismatch ? [3, 2, 1] : archive),
             };
             response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(
                 isManifest ? "application/vnd.oci.image.manifest.v1+json" : "application/octet-stream");
@@ -83,9 +84,17 @@ public class ArtifactFetcherTest
         }));
         var source = new ArtifactSource("oci", ArtifactSourceKind.Oci, "test", "1.0", archiveDigest, "registry.example/artifacts/test", manifestDigest);
 
-        await using var stream = await new ArtifactFetcher(source, new PlainClient(client, client)).FetchAsync();
-
-        Assert.That(stream.ReadByte(), Is.EqualTo(1));
+        var fetcher = new ArtifactFetcher(source, new PlainClient(client, client));
+        if (mismatch)
+        {
+            var error = Assert.ThrowsAsync<ArtifactArchiveException>(async () => await fetcher.FetchAsync());
+            Assert.That(error!.Code, Is.EqualTo(ArtifactArchiveError.DigestMismatch));
+        }
+        else
+        {
+            await using var stream = await fetcher.FetchAsync();
+            Assert.That(stream.ReadByte(), Is.EqualTo(1));
+        }
         Assert.That(calls, Is.EqualTo(new[]
         {
             $"/v2/artifacts/test/manifests/{manifestDigest}",

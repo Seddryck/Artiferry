@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using OrasProject.Oras.Content.Exceptions;
 using OrasProject.Oras.Oci;
 using OrasProject.Oras.Registry.Remote;
 using OrasProject.Oras.Registry.Remote.Auth;
@@ -65,7 +66,7 @@ public sealed class ArtifactFetcher
             staged.Position = 0;
             var actualDigest = await SHA256.HashDataAsync(staged, cancellationToken).ConfigureAwait(false);
             if (!actualDigest.AsSpan().SequenceEqual(expectedDigest))
-                throw new InvalidDataException("The archive SHA-256 digest does not match the catalog.");
+                throw new ArtifactArchiveException(ArtifactArchiveError.DigestMismatch, "The archive SHA-256 digest does not match the catalog.");
 
             cancellationToken.ThrowIfCancellationRequested();
             staged.Position = 0;
@@ -76,6 +77,11 @@ public sealed class ArtifactFetcher
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && Source.Kind != ArtifactSourceKind.FileZip)
         {
             throw new HttpRequestException("The artifact download timed out.", exception);
+        }
+        catch (MismatchedDigestException exception)
+        {
+            throw new ArtifactArchiveException(ArtifactArchiveError.DigestMismatch,
+                "The archive SHA-256 digest does not match the catalog.", inner: exception);
         }
         catch (HttpIOException exception)
         {
@@ -97,6 +103,7 @@ public sealed class ArtifactFetcher
         var manifestDigest = source.ManifestDigest
             ?? throw new InvalidDataException("The OCI source is missing its manifest digest.");
 
+        Descriptor layer;
         try
         {
             var (_, manifest) = await repository.FetchAsync(manifestDigest, token).ConfigureAwait(false);
@@ -108,13 +115,18 @@ public sealed class ArtifactFetcher
                 throw new InvalidDataException("The OCI manifest does not match its pinned digest.");
 
             using var json = JsonDocument.Parse(bytes);
-            var layer = FindLayer(json.RootElement, source.ArchiveDigest);
-            return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
+            layer = FindLayer(json.RootElement, source.ArchiveDigest);
         }
         catch (JsonException exception)
         {
             throw new InvalidDataException("The OCI manifest is malformed.", exception);
         }
+        catch (MismatchedDigestException exception)
+        {
+            throw new InvalidDataException("The OCI manifest does not match its pinned digest.", exception);
+        }
+
+        return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
     }
 
     private static Descriptor FindLayer(JsonElement manifest, string archiveDigest)

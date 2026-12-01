@@ -121,7 +121,7 @@ public class ArtifactMirrorTest
         var expected = failure switch
         {
             "missing" => typeof(KeyNotFoundException),
-            "digest" => typeof(InvalidDataException),
+            "digest" => typeof(ArtifactArchiveException),
             _ => typeof(OperationCanceledException),
         };
 

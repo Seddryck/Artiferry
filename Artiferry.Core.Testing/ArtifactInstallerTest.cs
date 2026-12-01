@@ -56,7 +56,7 @@ public class ArtifactInstallerTest
         }
         else
         {
-            Assert.ThrowsAsync<InvalidDataException>(async () => await installer.InstallAsync(destination, true, cancellation.Token));
+            Assert.ThrowsAsync<ArtifactArchiveException>(async () => await installer.InstallAsync(destination, true, cancellation.Token));
         }
 
         Assert.That(File.ReadAllText(Path.Combine(destination, "old.txt")), Is.EqualTo("old"));

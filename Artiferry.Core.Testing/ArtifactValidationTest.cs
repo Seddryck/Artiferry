@@ -106,7 +106,7 @@ public class ArtifactValidationTest
             return ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>([]);
         });
 
-        Assert.ThrowsAsync<InvalidDataException>(async () => await installer.ValidateAsync());
+        Assert.ThrowsAsync<ArtifactArchiveException>(async () => await installer.ValidateAsync());
         Assert.That(validationRan, Is.False);
     }
 
@@ -119,7 +119,7 @@ public class ArtifactValidationTest
         var fetcher = await ZipTestData.CreateFetcherAsync(Path.Combine(root.Path, "archive.zip"), zip);
         var installer = new ArtifactInstaller(fetcher);
 
-        Assert.ThrowsAsync<InvalidDataException>(async () => await installer.ValidateAsync());
+        Assert.ThrowsAsync<ArtifactArchiveException>(async () => await installer.ValidateAsync());
     }
 
     [TestCase(false)]
