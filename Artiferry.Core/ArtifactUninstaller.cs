@@ -36,6 +36,23 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
         return await inventory.RemoveUnderLockAsync(directory, CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>Removes the installations in the current inventory snapshot in order.</summary>
+    public async Task CleanAsync(CancellationToken cancellationToken = default)
+    {
+        var receipts = await inventory.ListAsync(cancellationToken).ConfigureAwait(false);
+        await CleanSnapshotAsync(receipts, UninstallAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task CleanSnapshotAsync(IReadOnlyList<InstallationReceipt> receipts,
+        Func<InstallationReceipt, CancellationToken, Task<bool>> uninstall, CancellationToken cancellationToken)
+    {
+        foreach (var receipt in receipts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await uninstall(receipt, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static bool DirectoryIsPresent(string directory)
     {
         try
