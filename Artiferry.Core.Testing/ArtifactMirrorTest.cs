@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using OrasProject.Oras.Registry.Remote;
 
 namespace Artiferry.Core.Testing;
 
@@ -76,7 +75,7 @@ public class ArtifactMirrorTest
             response.Headers.Add("Docker-Content-Digest", isManifest ? manifestDigest : zipDigest);
             return Task.FromResult(response);
         }));
-        var mirror = new ArtifactMirror(catalog, source => new ArtifactFetcher(source, new PlainClient(registryClient, registryClient)));
+        var mirror = new ArtifactMirror(catalog, source => new ArtifactFetcher(source, new OciRegistryClient(registryClient)));
         var output = Path.Combine(root.Path, "mirror");
         var result = await mirror.CreateAsync(MirrorTarget.Https(output, new Uri("https://mirror.example/artifacts")),
             [new("sales-schema", "1.0")]);

@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
-using OrasProject.Oras.Registry.Remote;
 
 namespace Artiferry.Core.Testing;
 
@@ -62,7 +61,6 @@ public class ArtifactFetcherTest
             schemaVersion = 2,
             layers = new[]
             {
-                new { mediaType = "application/zip", digest = Digest([4, 5]), size = 2 },
                 new { mediaType = "application/zip", digest = archiveDigest, size = 3 },
             },
         });
@@ -84,7 +82,7 @@ public class ArtifactFetcherTest
         }));
         var source = new ArtifactSource("oci", ArtifactSourceKind.Oci, "test", "1.0", archiveDigest, "registry.example/artifacts/test", manifestDigest);
 
-        var fetcher = new ArtifactFetcher(source, new PlainClient(client, client));
+        var fetcher = new ArtifactFetcher(source, new OciRegistryClient(client));
         if (mismatch)
         {
             var error = Assert.ThrowsAsync<ArtifactArchiveException>(async () => await fetcher.FetchAsync());
@@ -118,6 +116,9 @@ public class ArtifactFetcherTest
     [TestCase("malformed")]
     [TestCase("ambiguous")]
     [TestCase("missing-payload")]
+    [TestCase("wrong-media-type")]
+    [TestCase("wrong-digest")]
+    [TestCase("missing-digest")]
     [TestCase("missing-remote-manifest")]
     public void Fetch_Oci_ReportsManifestAndRegistryFailures(string scenario)
     {
@@ -127,6 +128,12 @@ public class ArtifactFetcherTest
         {
             "malformed" => "not json"u8.ToArray(),
             "ambiguous" => JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 2, layers = new[] { descriptor, descriptor } }),
+            "wrong-media-type" => JsonSerializer.SerializeToUtf8Bytes(new
+                { schemaVersion = 2, layers = new[] { new { mediaType = "application/octet-stream", digest = zipDigest, size = 1 } } }),
+            "wrong-digest" => JsonSerializer.SerializeToUtf8Bytes(new
+                { schemaVersion = 2, layers = new[] { new { mediaType = "application/zip", digest = Digest([2]), size = 1 } } }),
+            "missing-digest" => JsonSerializer.SerializeToUtf8Bytes(new
+                { schemaVersion = 2, layers = new[] { new { mediaType = "application/zip", size = 1 } } }),
             _ => JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 2, layers = Array.Empty<object>() }),
         };
         var manifestDigest = Digest(manifest);
@@ -143,7 +150,7 @@ public class ArtifactFetcherTest
             return Task.FromResult(response);
         }));
         var source = new ArtifactSource("oci", ArtifactSourceKind.Oci, "test", "1.0", zipDigest, "registry.example/artifacts/test", manifestDigest);
-        var fetcher = new ArtifactFetcher(source, new PlainClient(client, client));
+        var fetcher = new ArtifactFetcher(source, new OciRegistryClient(client));
 
         if (scenario == "missing-remote-manifest")
         {

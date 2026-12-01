@@ -1,11 +1,9 @@
-using OrasProject.Oras.Registry.Remote.Auth;
-
 namespace Artiferry.Core;
 
 public sealed class ArtifactUpdater
 {
     private static readonly HttpClient SharedHttpClient = new();
-    private static readonly IClient SharedOrasClient = new Client();
+    private static readonly OciRegistryClient SharedOrasClient = new();
     private readonly Catalog catalog;
     private readonly InstallationInventory inventory;
     private readonly ArtifactHostContext? hostContext;

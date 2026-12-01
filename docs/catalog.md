@@ -47,3 +47,19 @@ stream to `CatalogReader.ReadAsync` or `InspectAsync`. A supplied stream
 is read from its current position and remains open. Pass `baseDirectory`
 for relative `file-zip` sources and `expectedSha256` to verify a pinned
 digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
+
+## OCI downloads
+
+An OCI manifest must contain exactly one layer. The layer must use the
+`application/zip` media type and declare the catalog's archive digest.
+Artiferry checks the pinned manifest and the layer descriptor before requesting
+the blob, then verifies the downloaded archive digest.
+
+Configure credentials with `OciRegistryClient` and pass it to
+`ArtifactFetcher`. Credentials are scoped to the registry's HTTPS scheme,
+host, and effective port. Artiferry rejects authentication challenges pointing
+to another origin and follows off-origin HTTPS download redirects anonymously.
+The constructor accepting the ORAS SDK's concrete authenticated `Client`
+adapts its credential and access token providers to Artiferry's transport.
+Applications using a custom ORAS `IClient` should migrate to
+`OciRegistryClient`.

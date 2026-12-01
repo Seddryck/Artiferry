@@ -26,10 +26,15 @@ public sealed class ArtifactFetcher
     }
 
     public ArtifactFetcher(ArtifactSource source, IClient client)
+        : this(source, OciRegistryClient.FromOras(client))
+    {
+    }
+
+    public ArtifactFetcher(ArtifactSource source, OciRegistryClient client)
         : this(source, ArtifactSourceKind.Oci)
     {
         ArgumentNullException.ThrowIfNull(client);
-        var repository = new Repository(source.Location, client);
+        var repository = new Repository(source.Location, client.Bind(source.Location));
         openSource = token => OpenOciAsync(repository, source, token);
     }
 
@@ -137,24 +142,19 @@ public sealed class ArtifactFetcher
             || !manifest.TryGetProperty("layers", out var layers) || layers.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("An OCI image manifest with layers is required.");
 
-        Descriptor? match = null;
-        foreach (var layer in layers.EnumerateArray())
-        {
-            if (layer.ValueKind != JsonValueKind.Object || !layer.TryGetProperty("digest", out var digest)
-                || digest.ValueKind != JsonValueKind.String
-                || !string.Equals(archiveDigest, digest.GetString(), StringComparison.OrdinalIgnoreCase))
-                continue;
+        if (layers.GetArrayLength() != 1)
+            throw new InvalidDataException("An OCI ZIP manifest must contain exactly one layer.");
 
-            if (match is not null
-                || !layer.TryGetProperty("mediaType", out var mediaType) || mediaType.ValueKind != JsonValueKind.String
-                || string.IsNullOrWhiteSpace(mediaType.GetString())
-                || !layer.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number
-                || !size.TryGetInt64(out var length) || length < 0)
-                throw new InvalidDataException("The OCI manifest does not identify a unique, valid archive layer.");
+        var layer = layers[0];
+        if (layer.ValueKind != JsonValueKind.Object
+            || !layer.TryGetProperty("mediaType", out var mediaType) || mediaType.ValueKind != JsonValueKind.String
+            || mediaType.GetString() != "application/zip"
+            || !layer.TryGetProperty("digest", out var digest) || digest.ValueKind != JsonValueKind.String
+            || !string.Equals(archiveDigest, digest.GetString(), StringComparison.OrdinalIgnoreCase)
+            || !layer.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number
+            || !size.TryGetInt64(out var length) || length < 0)
+            throw new InvalidDataException("The OCI layer must describe the approved application/zip archive.");
 
-            match = new Descriptor { Digest = archiveDigest, MediaType = mediaType.GetString()!, Size = length };
-        }
-
-        return match ?? throw new InvalidDataException("The OCI manifest has no layer matching the archive digest.");
+        return new Descriptor { Digest = archiveDigest, MediaType = "application/zip", Size = length };
     }
 }
