@@ -20,7 +20,7 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
         if (current is null)
             return false;
 
-        if (current != (receipt with { Directory = current.Directory }))
+        if (!current.MatchesInstallation(receipt with { Directory = directory }))
             throw new InvalidOperationException("The uninstall receipt is stale. Read the current receipt before uninstalling.");
 
         directory = current.Directory;

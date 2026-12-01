@@ -5,10 +5,18 @@ namespace Artiferry.Core;
 public sealed class ArtifactInstaller
 {
     private readonly ArtifactFetcher fetcher;
+    private readonly InstallationInventory? inventory;
     private readonly List<ArtifactValidation> validations = [];
 
     public ArtifactInstaller(ArtifactFetcher fetcher)
         => this.fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
+
+    /// <summary>Creates an installer that records each successful install in the inventory.</summary>
+    public ArtifactInstaller(ArtifactFetcher fetcher, InstallationInventory inventory)
+        : this(fetcher)
+    {
+        this.inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
+    }
 
     public ArtifactInstaller AddValidation(ArtifactValidation validation)
     {
@@ -28,11 +36,25 @@ public sealed class ArtifactInstaller
         await RunValidationsAsync(entries, callbacks, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<InstallationReceipt> InstallAsync(
+    public Task<InstallationReceipt> InstallAsync(
         string destinationDirectory, bool replaceExisting = false, CancellationToken cancellationToken = default)
+        => InstallCoreAsync(destinationDirectory, null, replaceExisting, cancellationToken);
+
+    /// <summary>Installs the artifact and attaches application metadata to its receipt.</summary>
+    public Task<InstallationReceipt> InstallAsync(string destinationDirectory, IArtifactMetadata metadata,
+        bool replaceExisting = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        return InstallCoreAsync(destinationDirectory, metadata, replaceExisting, cancellationToken);
+    }
+
+    private async Task<InstallationReceipt> InstallCoreAsync(string destinationDirectory, IArtifactMetadata? metadata,
+        bool replaceExisting, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var destination = DirectoryPaths.Normalize(destinationDirectory);
+        inventory?.EnsureOutsideInstallation(destination);
+        inventory?.ValidateMetadata(metadata);
         if (Path.GetDirectoryName(destination) is null)
             throw new ArgumentException("The destination must have a parent directory.", nameof(destinationDirectory));
         if (File.Exists(destination) || (!replaceExisting && Directory.Exists(destination)))
@@ -51,10 +73,13 @@ public sealed class ArtifactInstaller
                 await ExtractAsync(entries, stage.StagingPath, cancellationToken).ConfigureAwait(false);
             }
 
+            await using var lease = inventory is null
+                ? null : await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             stage.Promote(replaceExisting);
             var source = fetcher.Source;
-            return new(source.Artifact, source.Version, source.Name, destination);
+            var receipt = new InstallationReceipt(source.Artifact, source.Version, source.Name, destination) { Metadata = metadata };
+            return inventory is null ? receipt : await inventory.RecordCommittedUnderLockAsync(receipt).ConfigureAwait(false);
         }
         finally
         {

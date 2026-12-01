@@ -72,9 +72,10 @@ public sealed class ArtifactUpdater
         if (plan.Target is not { } target)
             return plan.Current;
 
+        inventory.EnsureOutsideInstallation(plan.Current.Directory);
         await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
         var actual = await inventory.FindAsync(plan.Current.Directory, cancellationToken).ConfigureAwait(false);
-        if (actual != plan.Current)
+        if (!plan.Current.MatchesInstallation(actual))
             throw new InvalidOperationException("The update plan is stale. Plan the update again.");
 
         var fetcher = createFetcher(target);
@@ -89,17 +90,7 @@ public sealed class ArtifactUpdater
         }
         var receipt = await installer.InstallAsync(plan.Current.Directory, replaceExisting: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        try
-        {
-            // The installation has committed. Save its receipt even if the caller cancels now.
-            await inventory.RecordUnderLockAsync(receipt, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
-        {
-            throw new InstallationInventoryUpdateException(receipt, exception);
-        }
-
-        return receipt;
+        return await inventory.RecordCommittedUnderLockAsync(receipt).ConfigureAwait(false);
     }
 
     private static ArtifactFetcher CreateDefaultFetcher(ArtifactSource source)

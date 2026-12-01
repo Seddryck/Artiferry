@@ -1,37 +1,59 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Artiferry.Core;
 
-public sealed class InstallationInventory
+public class InstallationInventory
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
     private readonly string path;
+    private readonly Type? metadataType;
 
     public InstallationInventory(string inventoryPath)
+        : this(inventoryPath, null)
+    {
+    }
+
+    internal InstallationInventory(string inventoryPath, Type? metadataType)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inventoryPath);
         path = Path.GetFullPath(inventoryPath);
         if (Path.GetFileName(path).Length == 0)
             throw new ArgumentException("Specify the inventory file path.", nameof(inventoryPath));
+        if (metadataType is { IsAbstract: true })
+            throw new ArgumentException("Configure a concrete receipt metadata type.", nameof(metadataType));
+
+        this.metadataType = metadataType;
     }
 
     public async Task RecordAsync(InstallationReceipt receipt, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var stored = Encode(Normalize(receipt));
+        EnsureOutsideInstallation(stored.Directory);
         await using var lease = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        await RecordUnderLockAsync(receipt, cancellationToken).ConfigureAwait(false);
+        var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        entries[stored.Directory] = stored;
+        await SaveAsync(entries.Values, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<InstallationReceipt?> FindAsync(string directory, CancellationToken cancellationToken = default)
     {
         var key = DirectoryPaths.Normalize(directory);
         var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
-        return entries.GetValueOrDefault(key);
+        return entries.TryGetValue(key, out var stored) ? Decode(stored) : null;
     }
 
     public async Task<IReadOnlyList<InstallationReceipt>> ListAsync(CancellationToken cancellationToken = default)
     {
         var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
-        return Array.AsReadOnly(entries.Values.ToArray());
+        return Array.AsReadOnly(entries.Values.Select(Decode).ToArray());
     }
 
     public async Task<bool> RemoveAsync(string directory, CancellationToken cancellationToken = default)
@@ -69,14 +91,34 @@ public sealed class InstallationInventory
         }
     }
 
-    internal async Task RecordUnderLockAsync(InstallationReceipt receipt, CancellationToken token)
+    internal async Task<InstallationReceipt> RecordCommittedUnderLockAsync(InstallationReceipt receipt)
     {
-        receipt = Normalize(receipt);
-        EnsureOutsideInstallation(receipt.Directory);
+        try
+        {
+            // The files are committed. Finish recording independently of caller cancellation.
+            var entries = await ReadAsync(CancellationToken.None).ConfigureAwait(false);
+            var stored = Encode(receipt);
+            if (stored.Metadata is null && entries.TryGetValue(receipt.Directory, out var previous)
+                && previous.Artifact == receipt.Artifact && previous.Metadata is { } metadata)
+            {
+                stored = stored with { Metadata = metadata };
+                receipt = Decode(stored);
+            }
 
-        var entries = await ReadAsync(token).ConfigureAwait(false);
-        entries[receipt.Directory] = receipt;
-        await SaveAsync(entries.Values, token).ConfigureAwait(false);
+            entries[stored.Directory] = stored;
+            await SaveAsync(entries.Values, CancellationToken.None).ConfigureAwait(false);
+            return receipt;
+        }
+        catch (Exception exception)
+        {
+            throw new InstallationInventoryUpdateException(receipt, exception);
+        }
+    }
+
+    internal void ValidateMetadata(IArtifactMetadata? metadata)
+    {
+        if (metadata is not null && metadataType is not null && metadata.GetType() != metadataType)
+            throw new ArgumentException($"This inventory requires metadata of type '{metadataType.Name}'.", nameof(metadata));
     }
 
     internal void EnsureOutsideInstallation(string directory)
@@ -105,20 +147,58 @@ public sealed class InstallationInventory
         return receipt with { Directory = DirectoryPaths.Normalize(receipt.Directory) };
     }
 
-    private async Task<Dictionary<string, InstallationReceipt>> ReadAsync(CancellationToken token)
+    private StoredReceipt Encode(InstallationReceipt receipt)
+    {
+        ValidateMetadata(receipt.Metadata);
+        var data = receipt.Metadata switch
+        {
+            null => (JsonElement?)null,
+            OpaqueMetadata opaque => opaque.Value,
+            var value => JsonSerializer.SerializeToElement(value, value.GetType(), JsonOptions),
+        };
+        if (data is { ValueKind: not JsonValueKind.Object })
+            throw new JsonException("Installation metadata must be a JSON object.");
+
+        return new(receipt.Artifact, receipt.Version, receipt.Source, receipt.Directory, data);
+    }
+
+    private InstallationReceipt Decode(StoredReceipt stored)
+    {
+        var receipt = stored.ToReceipt();
+        if (stored.Metadata is not { } data)
+            return receipt;
+        if (metadataType is null)
+            return receipt with { Metadata = new OpaqueMetadata(data) };
+
+        try
+        {
+            var metadata = data.Deserialize(metadataType, JsonOptions) as IArtifactMetadata
+                ?? throw new JsonException("Installation metadata must be a JSON object.");
+            return receipt with { Metadata = metadata };
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("The installation inventory contains malformed metadata.", exception);
+        }
+    }
+
+    private async Task<Dictionary<string, StoredReceipt>> ReadAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var entries = new Dictionary<string, InstallationReceipt>(DirectoryPaths.Comparer);
+        var entries = new Dictionary<string, StoredReceipt>(DirectoryPaths.Comparer);
         try
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
-            var receipts = await JsonSerializer.DeserializeAsync<List<InstallationReceipt>>(stream, JsonOptions, token).ConfigureAwait(false)
+            var receipts = await JsonSerializer.DeserializeAsync<List<StoredReceipt>>(stream, JsonOptions, token).ConfigureAwait(false)
                 ?? throw new InvalidDataException("The installation inventory must be an array of receipts.");
-            foreach (var receipt in receipts)
+            foreach (var stored in receipts)
             {
-                var entry = Normalize(receipt);
-                if (!entries.TryAdd(entry.Directory, entry))
-                    throw new InvalidDataException("The inventory contains duplicate installation directories.");
+                if (stored is null || stored.Metadata is { ValueKind: not JsonValueKind.Object })
+                    throw new InvalidDataException("The installation inventory contains a malformed receipt.");
+
+                var directory = Normalize(stored.ToReceipt()).Directory;
+                if (!entries.TryAdd(directory, stored with { Directory = directory }))
+                    throw new InvalidDataException("The installation inventory contains duplicate installation directories.");
             }
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -132,7 +212,7 @@ public sealed class InstallationInventory
         return entries;
     }
 
-    private async Task SaveAsync(IEnumerable<InstallationReceipt> receipts, CancellationToken token)
+    private async Task SaveAsync(IEnumerable<StoredReceipt> receipts, CancellationToken token)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         var ownsTemporary = false;
@@ -154,4 +234,12 @@ public sealed class InstallationInventory
                 File.Delete(temporary);
         }
     }
+
+    private sealed record StoredReceipt(string Artifact, string Version, string Source, string Directory,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Metadata)
+    {
+        internal InstallationReceipt ToReceipt() => new(Artifact, Version, Source, Directory);
+    }
+
+    private sealed record OpaqueMetadata(JsonElement Value) : IArtifactMetadata;
 }
