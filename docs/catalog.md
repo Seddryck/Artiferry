@@ -39,3 +39,11 @@ to check an entry before fetching it, or pass the host context to
 version and exposes skipped versions in `UpdatePlan.RejectedCandidates`.
 An incompatible explicit version raises `ArtifactCompatibilityException`.
 Entries with requirements need a host context to be eligible.
+
+## Reading catalog bytes
+
+When the caller already has a catalog snapshot, pass its bytes or open
+stream to `CatalogReader.ReadAsync` or `InspectAsync`. A supplied stream
+is read from its current position and remains open. Pass `baseDirectory`
+for relative `file-zip` sources and `expectedSha256` to verify a pinned
+digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
