@@ -74,4 +74,84 @@ public class ArtifactUninstallerTest
             async () => await new ArtifactUninstaller(inventory).UninstallAsync(receipt));
         Assert.That(await inventory.FindAsync(directory), Is.EqualTo(receipt));
     }
+
+    [Test]
+    public async Task UninstallMany_RemovesOnlySelectedReceipts()
+    {
+        using var root = new TestDirectory();
+        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var older = Receipt(root.Path, "older", "1.0");
+        var active = Receipt(root.Path, "active", "2.0");
+        var unselected = Receipt(root.Path, "unselected", "3.0");
+        Directory.CreateDirectory(active.Directory);
+        Directory.CreateDirectory(unselected.Directory);
+        await inventory.RecordAsync(active);
+        await inventory.RecordAsync(unselected);
+        await inventory.RecordAsync(older);
+
+        var uninstaller = new ArtifactUninstaller(inventory);
+        Assert.That(await uninstaller.UninstallManyAsync([older, active]), Is.True);
+
+        Assert.That(await inventory.ListAsync(), Is.EqualTo(new[] { unselected }));
+        Assert.That(Directory.Exists(active.Directory), Is.False);
+        Assert.That(Directory.Exists(unselected.Directory), Is.True);
+    }
+
+    [TestCase("missing")]
+    [TestCase("stale")]
+    [TestCase("deletion-failure")]
+    public async Task UninstallMany_UsesCallerOrderAndStopsAtFirstFailure(string scenario)
+    {
+        using var root = new TestDirectory();
+        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var first = Receipt(root.Path, "z-older", "1.0");
+        var failing = Receipt(root.Path, "m-middle", "2.0");
+        var last = Receipt(root.Path, "a-active", "3.0");
+        Directory.CreateDirectory(first.Directory);
+        Directory.CreateDirectory(last.Directory);
+        await inventory.RecordAsync(last);
+        await inventory.RecordAsync(first);
+
+        InstallationReceipt? current = null;
+        if (scenario == "stale")
+        {
+            Directory.CreateDirectory(failing.Directory);
+            current = failing with { Version = "2.1" };
+            await inventory.RecordAsync(current);
+        }
+        else if (scenario == "deletion-failure")
+        {
+            await File.WriteAllTextAsync(failing.Directory, "unexpected file");
+            current = failing;
+            await inventory.RecordAsync(current);
+        }
+
+        var requestedLast = false;
+        var uninstaller = new ArtifactUninstaller(inventory);
+        if (scenario == "missing")
+            Assert.That(await uninstaller.UninstallManyAsync(SelectedReceipts()), Is.False);
+        else if (scenario == "stale")
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await uninstaller.UninstallManyAsync(SelectedReceipts()));
+        else
+            Assert.ThrowsAsync<IOException>(async () => await uninstaller.UninstallManyAsync(SelectedReceipts()));
+
+        Assert.That(await inventory.FindAsync(first.Directory), Is.Null);
+        Assert.That(Directory.Exists(first.Directory), Is.False);
+        Assert.That(await inventory.FindAsync(failing.Directory), Is.EqualTo(current));
+        Assert.That(Path.Exists(failing.Directory), Is.EqualTo(current is not null));
+        Assert.That(requestedLast, Is.False);
+        Assert.That(await inventory.FindAsync(last.Directory), Is.EqualTo(last));
+        Assert.That(Directory.Exists(last.Directory), Is.True);
+
+        IEnumerable<InstallationReceipt> SelectedReceipts()
+        {
+            yield return first;
+            yield return failing;
+            requestedLast = true;
+            yield return last;
+        }
+    }
+
+    private static InstallationReceipt Receipt(string root, string directory, string version)
+        => new("example", version, "local", Path.Combine(root, directory));
 }

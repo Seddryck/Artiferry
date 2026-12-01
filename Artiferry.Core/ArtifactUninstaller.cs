@@ -36,6 +36,23 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
         return await inventory.RemoveUnderLockAsync(directory, CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>Uninstalls the selected receipts in the supplied order, stopping at the first unsuccessful removal.</summary>
+    /// <returns>True when all receipts were removed, or false if a receipt was missing from the inventory.</returns>
+    /// <remarks>Earlier removals remain committed. Exceptions from <see cref="UninstallAsync"/> propagate to the caller.</remarks>
+    public async Task<bool> UninstallManyAsync(IEnumerable<InstallationReceipt> receipts, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(receipts);
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var receipt in receipts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await UninstallAsync(receipt, cancellationToken).ConfigureAwait(false))
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Removes the installations in the current inventory snapshot in order.</summary>
     public async Task CleanAsync(CancellationToken cancellationToken = default)
     {
