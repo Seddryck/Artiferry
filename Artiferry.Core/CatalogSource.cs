@@ -17,6 +17,8 @@ public sealed class CatalogSource
 
     public string? ExpectedSha256 { get; }
 
+    internal string? BaseDirectory { get; private init; }
+
     internal string? Path { get; private init; }
 
     internal Uri? Uri { get; private init; }
@@ -52,6 +54,12 @@ public sealed class CatalogSource
             ResourceName = resourceName,
         };
     }
+
+    internal static CatalogSource FromContent(CatalogSourceKind kind, string? expectedSha256, string? baseDirectory)
+        => new(kind, kind == CatalogSourceKind.Stream ? "catalog stream" : "catalog bytes", ValidateDigest(expectedSha256))
+        {
+            BaseDirectory = baseDirectory is null ? null : System.IO.Path.GetFullPath(baseDirectory),
+        };
 
     private static string? ValidateDigest(string? expectedSha256)
     {

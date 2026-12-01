@@ -16,26 +16,65 @@ public sealed class CatalogReader
     public CatalogReader(HttpClient httpClient)
         => this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
-    public async Task<CatalogInspection> InspectAsync(
-        CatalogSource source, CancellationToken cancellationToken = default)
+    public async Task<CatalogInspection> InspectAsync(CatalogSource source, CancellationToken cancellationToken = default)
         => (await LoadAsync(source, cancellationToken).ConfigureAwait(false)).Inspection;
 
-    public async Task<Catalog> ReadAsync(CatalogSource source, CancellationToken cancellationToken = default)
+    public async Task<CatalogInspection> InspectAsync(Stream stream, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
     {
-        var result = await LoadAsync(source, cancellationToken).ConfigureAwait(false);
-        return result.Document is { } document ? new Catalog(document) : throw new CatalogReadException(result.Inspection);
+        ArgumentNullException.ThrowIfNull(stream);
+        var source = CatalogSource.FromContent(CatalogSourceKind.Stream, expectedSha256, baseDirectory);
+        return (await LoadAsync(source, cancellationToken, stream: stream).ConfigureAwait(false)).Inspection;
+    }
+
+    public async Task<CatalogInspection> InspectAsync(ReadOnlyMemory<byte> bytes, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
+    {
+        var source = CatalogSource.FromContent(CatalogSourceKind.Bytes, expectedSha256, baseDirectory);
+        return (await LoadAsync(source, cancellationToken, bytes: bytes).ConfigureAwait(false)).Inspection;
+    }
+
+    public async Task<Catalog> ReadAsync(CatalogSource source, CancellationToken cancellationToken = default)
+        => GetCatalog(await LoadAsync(source, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Reads from the current stream position and leaves the stream open.</summary>
+    public async Task<Catalog> ReadAsync(Stream stream, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var source = CatalogSource.FromContent(CatalogSourceKind.Stream, expectedSha256, baseDirectory);
+        return GetCatalog(await LoadAsync(source, cancellationToken, stream: stream).ConfigureAwait(false));
+    }
+
+    public async Task<Catalog> ReadAsync(ReadOnlyMemory<byte> bytes, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
+    {
+        var source = CatalogSource.FromContent(CatalogSourceKind.Bytes, expectedSha256, baseDirectory);
+        return GetCatalog(await LoadAsync(source, cancellationToken, bytes: bytes).ConfigureAwait(false));
+    }
+
+    private static Catalog GetCatalog((CatalogInspection Inspection, CatalogDocument? Document) result)
+        => result.Document is { } document ? new Catalog(document) : throw new CatalogReadException(result.Inspection);
+
+    private static async Task<ReadOnlyMemory<byte>> ReadStreamAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        return buffer.ToArray();
     }
 
     private async Task<(CatalogInspection Inspection, CatalogDocument? Document)> LoadAsync(
-        CatalogSource source, CancellationToken cancellationToken)
+        CatalogSource source, CancellationToken cancellationToken, Stream? stream = null, ReadOnlyMemory<byte>? bytes = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         cancellationToken.ThrowIfCancellationRequested();
         var integrity = source.ExpectedSha256 is null ? CatalogIntegrity.NotConfigured : CatalogIntegrity.NotChecked;
-        byte[] bytes;
+        ReadOnlyMemory<byte> input;
         try
         {
-            bytes = await ReadBytesAsync(source, cancellationToken).ConfigureAwait(false);
+            input = bytes ?? (stream is null
+                ? await ReadBytesAsync(source, cancellationToken).ConfigureAwait(false)
+                : await ReadStreamAsync(stream, cancellationToken).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && source.Kind == CatalogSourceKind.Https)
         {
@@ -49,11 +88,12 @@ public sealed class CatalogReader
         {
             return Unavailable(CatalogDiagnosticCode.ResourceNotFound);
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception exception) when (source.Kind == CatalogSourceKind.File
+            && exception is FileNotFoundException or DirectoryNotFoundException)
         {
             return Unavailable(CatalogDiagnosticCode.FileNotFound);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             return Unavailable(CatalogDiagnosticCode.ReadFailed);
         }
@@ -61,7 +101,7 @@ public sealed class CatalogReader
         cancellationToken.ThrowIfCancellationRequested();
         if (source.ExpectedSha256 is { } expected)
         {
-            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            if (!Convert.ToHexString(SHA256.HashData(input.Span)).Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
                 return (new(source, CatalogInspectionStatus.IntegrityCheckFailed, CatalogIntegrity.Mismatch,
                     CatalogDiagnosticCode.DigestMismatch), null);
@@ -72,7 +112,7 @@ public sealed class CatalogReader
 
         try
         {
-            var document = CatalogDocument.Parse(bytes, Path.GetDirectoryName(source.Path));
+            var document = CatalogDocument.Parse(input, source.BaseDirectory ?? Path.GetDirectoryName(source.Path));
             return (new(source, CatalogInspectionStatus.Valid, integrity,
                 FormatVersion: CatalogDocument.SchemaVersion, ArtifactCount: document.Artifacts.Count), document);
         }
@@ -96,7 +136,7 @@ public sealed class CatalogReader
             => (new(source, CatalogInspectionStatus.InvalidCatalog, integrity, diagnostic), null);
     }
 
-    private async Task<byte[]> ReadBytesAsync(CatalogSource source, CancellationToken cancellationToken)
+    private async Task<ReadOnlyMemory<byte>> ReadBytesAsync(CatalogSource source, CancellationToken cancellationToken)
     {
         if (source.Kind == CatalogSourceKind.File)
             return await File.ReadAllBytesAsync(source.Path!, cancellationToken).ConfigureAwait(false);
@@ -105,8 +145,6 @@ public sealed class CatalogReader
 
         using var resource = source.Assembly!.GetManifestResourceStream(source.ResourceName!)
             ?? throw new FileNotFoundException("The catalog resource is missing.");
-        using var bytes = new MemoryStream();
-        await resource.CopyToAsync(bytes, cancellationToken).ConfigureAwait(false);
-        return bytes.ToArray();
+        return await ReadStreamAsync(resource, cancellationToken).ConfigureAwait(false);
     }
 }
