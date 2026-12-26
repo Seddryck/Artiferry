@@ -18,7 +18,7 @@ public class ArtifactValidationTest
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zip) });
         }));
         var source = new ArtifactSource("releases", ArtifactSourceKind.HttpsZip, "provider", "1.0",
-            ArtifactFetcherTest.Digest(zip), "https://example.com/provider.zip", null);
+            ArtifactTestData.Digest(zip), "https://example.com/provider.zip", null);
         var installer = new ArtifactInstaller(new ArtifactFetcher(source, client));
 
         Assert.That(installer.AddValidation(async (files, token) =>

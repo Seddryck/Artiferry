@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Artiferry.Core.Testing;
@@ -39,13 +38,7 @@ public class ArtifactMirrorTest
     {
         using var root = new TestDirectory();
         var zip = ZipTestData.Create(("artifact.txt", "mirrored"));
-        var zipDigest = ArtifactFetcherTest.Digest(zip);
-        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            schemaVersion = 2,
-            layers = new[] { new { mediaType = "application/zip", digest = zipDigest, size = zip.Length } },
-        });
-        var manifestDigest = ArtifactFetcherTest.Digest(manifest);
+        using var registry = new TestOciRegistry(zip);
         var upstream = new
         {
             schemaVersion = "1.0",
@@ -57,36 +50,18 @@ public class ArtifactMirrorTest
             defaultSource = useFluentApi ? "offline" : "oci",
             artifacts = new[]
             {
-                new { artifact = "sales-schema", version = "1.0", digests = new { archive = zipDigest, manifest = manifestDigest } },
+                new { artifact = "sales-schema", version = "1.0", digests = new { archive = registry.ArchiveDigest, manifest = registry.ManifestDigest } },
             },
         };
         var path = Path.Combine(root.Path, "upstream.json");
         await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(upstream));
         var catalog = await new CatalogReader().ReadAsync(CatalogSource.FromFile(path));
-        var registryRequests = 0;
-        var registryAvailable = true;
-        using var registryClient = new HttpClient(new StubHttpHandler((request, _) =>
-        {
-            registryRequests++;
-            if (!registryAvailable)
-                throw new HttpRequestException("The upstream registry is offline.");
-
-            var isManifest = request.RequestUri!.AbsolutePath.Contains("/manifests/", StringComparison.Ordinal);
-            var response = new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(isManifest ? manifest : zip),
-            };
-            response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(
-                isManifest ? "application/vnd.oci.image.manifest.v1+json" : "application/octet-stream");
-            response.Headers.Add("Docker-Content-Digest", isManifest ? manifestDigest : zipDigest);
-            return Task.FromResult(response);
-        }));
-        var mirror = new ArtifactMirror(catalog, source => new ArtifactFetcher(source, new OciRegistryClient(registryClient)));
+        var mirror = new ArtifactMirror(catalog, source => new ArtifactFetcher(source, new OciRegistryClient(registry.Transport)));
         var output = Path.Combine(root.Path, "mirror");
         var result = useFluentApi
             ? await catalog.Mirror("sales-schema", "1.0")
                 .FromSource("oci")
-                .WithOciRegistryClient(new OciRegistryClient(registryClient))
+                .WithOciRegistryClient(new OciRegistryClient(registry.Transport))
                 .WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/releases/artifacts/connectors.json")))
                 .WriteTo(output)
                 .CreateAsync()
@@ -98,7 +73,7 @@ public class ArtifactMirrorTest
         Assert.That(emitted.GetProperty("digests").TryGetProperty("manifest", out _), Is.False);
         Assert.That(emitted.TryGetProperty("metadata", out _), Is.False);
         Assert.That(emitted.TryGetProperty("requires", out _), Is.False);
-        registryAvailable = false;
+        registry.Available = false;
 
         var mirrored = await new CatalogReader().ReadAsync(CatalogSource.FromFile(result.CatalogPath));
         using var mirrorClient = new HttpClient(new StubHttpHandler((request, _) =>
@@ -114,7 +89,7 @@ public class ArtifactMirrorTest
         await stream.CopyToAsync(actual);
 
         Assert.That(actual.ToArray(), Is.EqualTo(zip));
-        Assert.That(registryRequests, Is.EqualTo(2));
+        Assert.That(registry.Requests, Has.Count.EqualTo(2));
     }
 
     [TestCase("all", "1.0,1.1")]

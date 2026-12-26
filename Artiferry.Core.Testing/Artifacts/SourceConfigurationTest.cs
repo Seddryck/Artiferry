@@ -14,19 +14,17 @@ public class SourceConfigurationTest
     {
         using var root = new TestDirectory();
         var zip = ZipTestData.Create(("data.txt", "payload"));
-        await OfflineTestCatalog.CreateAsync(root.Path, ("2.0", zip));
-        var path = Path.Combine(root.Path, "catalog.json");
-        var document = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
-        var sources = document["sources"]!;
-        sources["registry"] = JsonNode.Parse("""{"type":"oci","base":"registry.example","template":"{id}@{manifestDigest}"}""");
-        if (multiple)
-            sources["other"] = new JsonObject { ["type"] = "file-zip", ["base"] = "./other", ["template"] = "{version}.zip" };
-        if (defaultName is null)
-            document.AsObject().Remove("defaultSource");
-        else
-            document["defaultSource"] = defaultName;
-        await File.WriteAllTextAsync(path, document.ToJsonString());
-        var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(path));
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, [new("2.0", zip)], document =>
+        {
+            var sources = document["sources"]!;
+            sources["registry"] = JsonNode.Parse("""{"type":"oci","base":"registry.example","template":"{id}@{manifestDigest}"}""");
+            if (multiple)
+                sources["other"] = new JsonObject { ["type"] = "file-zip", ["base"] = "./other", ["template"] = "{version}.zip" };
+            if (defaultName is null)
+                document.Remove("defaultSource");
+            else
+                document["defaultSource"] = defaultName;
+        });
         var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(new("sales-schema", "1.0", "offline", Path.Combine(root.Path, "current")));
         var install = catalog.Artifact("sales-schema");
@@ -102,8 +100,8 @@ public class SourceConfigurationTest
     {
         using var root = new TestDirectory();
         var zip = ZipTestData.Create(("item.txt", "payload"));
-        var json = JsonNode.Parse(CatalogDocumentTest.ExampleBytes())!;
-        json["artifacts"]![0]!["digests"]!["archive"] = ArtifactFetcherTest.Digest(zip);
+        var json = JsonNode.Parse(ArtifactTestData.ExampleBytes())!;
+        json["artifacts"]![0]!["digests"]!["archive"] = ArtifactTestData.Digest(zip);
         var catalog = await new CatalogReader().ReadAsync(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(json));
         var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(new("sales-schema", "0.9", "offline", Path.Combine(root.Path, "current")));

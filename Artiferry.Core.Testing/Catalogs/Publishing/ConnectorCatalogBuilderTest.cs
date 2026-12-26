@@ -57,7 +57,7 @@ public class ConnectorCatalogBuilderTest
         foreach (var (version, archive) in new[] { ("1.0.0", first), ("2.0.0", second) })
         {
             var artifact = catalog.GetArtifact("fixture", version);
-            Assert.That(artifact.ArchiveDigest, Is.EqualTo(ArtifactFetcherTest.Digest(archive)));
+            Assert.That(artifact.ArchiveDigest, Is.EqualTo(ArtifactTestData.Digest(archive)));
             Assert.That(File.Exists(Path.Combine(relocated, "archives", "fixture", version + ".zip")), Is.True);
             await using var fetched = await new ArtifactFetcher(artifact.GetSource()).FetchAsync();
             using var copy = new MemoryStream();
@@ -108,7 +108,7 @@ public class ConnectorCatalogBuilderTest
         {
             Assert.That(JsonNode.DeepEquals(copy["artifacts"]![index], original["artifacts"]![packs.Length - index - 1]), Is.True);
             var entry = mirrored.Artifacts[index];
-            Assert.That(entry.ArchiveDigest, Is.EqualTo(ArtifactFetcherTest.Digest(packs[index])));
+            Assert.That(entry.ArchiveDigest, Is.EqualTo(ArtifactTestData.Digest(packs[index])));
             await using var fetched = await new ArtifactFetcher(entry.GetSource()).FetchAsync();
             Assert.That(fetched.Length, Is.EqualTo(packs[index].Length));
         }
