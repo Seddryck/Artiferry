@@ -9,7 +9,7 @@ public sealed class ArtifactInstallRequest
     private readonly string? version;
     private readonly ArtifactHostContext? hostContext;
     private readonly ArtifactSourceOptions sourceOptions = new();
-    private readonly List<ArtifactValidation> validations = [];
+    private readonly FileValidations validations = new();
 
     internal ArtifactInstallRequest(Catalog catalog, string id, string? version, ArtifactHostContext? hostContext)
     {
@@ -42,14 +42,12 @@ public sealed class ArtifactInstallRequest
 
     /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
     public ArtifactInstallRequest AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
-        => AddOciManifestValidation(ArtifactFetcher.CreateManifestValidation(predicate, code, message));
+        => AddOciManifestValidation(ArtifactSourceOptions.CreateManifestValidation(predicate, code, message));
 
     /// <summary>Adds a callback that checks the package files before installation or during validation.</summary>
     public ArtifactInstallRequest AddValidation(ArtifactValidation validation)
     {
-        ArgumentNullException.ThrowIfNull(validation);
-        lock (validations)
-            validations.Add(validation);
+        validations.Add(validation);
         return this;
     }
 
@@ -76,33 +74,12 @@ public sealed class ArtifactInstallRequest
     private ArtifactInstaller CreateInstaller(Inventory? inventory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var entry = ResolveEntry(cancellationToken);
-        var configuration = sourceOptions.Capture();
-        var fetcher = configuration.CreateFetcher(configuration.Resolve(entry));
-        var installer = inventory is null ? new ArtifactInstaller(fetcher) : new ArtifactInstaller(fetcher, inventory);
-        lock (validations)
-        {
-            foreach (var validation in validations)
-                installer.AddValidation(validation);
-        }
-
-        return installer;
-    }
-
-    private ArtifactEntry ResolveEntry(CancellationToken cancellationToken)
-    {
-        if (version is null)
-        {
-            var versions = catalog.GetVersions(id);
-            return catalog.FindLatestStable(id, versions, hostContext, cancellationToken)
+        var entry = version is not null
+            ? catalog.ResolveExact(id, version, hostContext)
+            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken)
                 ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
-        }
-
-        var entry = catalog.GetArtifact(id, version);
-        var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
-        if (!compatibility.IsCompatible)
-            throw new ArtifactCompatibilityException(compatibility);
-
-        return entry;
+        var configuration = sourceOptions.Capture();
+        var fetcher = configuration.Bind(configuration.Resolve(entry), ArtifactFetcher.CreateDefault);
+        return new ArtifactInstaller(fetcher, inventory, validations);
     }
 }

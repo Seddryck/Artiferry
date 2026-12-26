@@ -8,7 +8,7 @@ public class CatalogDiscoveryTest
     [Test]
     public async Task Read_Https_ReturnsVersionLookupsFromOneRead()
     {
-        var json = JsonNode.Parse(CatalogDocumentTest.ExampleBytes())!;
+        var json = JsonNode.Parse(ArtifactTestData.ExampleBytes())!;
         var artifacts = json["artifacts"]!.AsArray();
         var newer = artifacts[0]!.DeepClone();
         newer["version"] = "1.1";
@@ -43,7 +43,7 @@ public class CatalogDiscoveryTest
         using var root = new TestDirectory();
         var bundle = Directory.CreateDirectory(Path.Combine(root.Path, "bundle")).FullName;
         var relocated = Path.Combine(root.Path, "relocated");
-        var json = JsonNode.Parse(CatalogDocumentTest.ExampleBytes())!;
+        var json = JsonNode.Parse(ArtifactTestData.ExampleBytes())!;
         json["sources"] = JsonNode.Parse("""{"offline":{"type":"file-zip","base":"./archives","template":"{id}-{version}.zip"}}""");
         json["defaultSource"] = "offline";
         await File.WriteAllTextAsync(Path.Combine(bundle, "catalog.json"), json.ToJsonString());

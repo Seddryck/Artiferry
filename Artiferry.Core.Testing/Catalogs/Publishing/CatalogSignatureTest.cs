@@ -12,7 +12,7 @@ public class CatalogSignatureTest
         using var publicKey = RSA.Create();
         publicKey.ImportParameters(privateKey.ExportParameters(includePrivateParameters: false));
         var trusted = new Dictionary<string, RSA> { ["release-a"] = publicKey };
-        var catalog = CatalogDocumentTest.ExampleBytes();
+        var catalog = ArtifactTestData.ExampleBytes();
         var envelope = CatalogSignature.Sign(catalog, "release-a", privateKey);
 
         var verified = CatalogSignature.Verify(catalog, envelope, trusted);
@@ -28,7 +28,7 @@ public class CatalogSignatureTest
     {
         using var privateKey = RSA.Create(2048);
         using var otherKey = RSA.Create(2048);
-        var catalog = CatalogDocumentTest.ExampleBytes();
+        var catalog = ArtifactTestData.ExampleBytes();
         var envelope = CatalogSignature.Sign(catalog, "Release-A", privateKey);
         var json = JsonNode.Parse(envelope)!;
         var signature = Convert.FromBase64String((string)json["signature"]!);
@@ -56,7 +56,7 @@ public class CatalogSignatureTest
     [TestCase("""{"schemaVersion":1,"algorithm":"rsa-pss-sha256","keyId":"release","keyId":"other","signature":"AQ=="}""")]
     public void Verify_MalformedEnvelopeHasDistinctResult(string envelope)
     {
-        var result = CatalogSignature.Verify(CatalogDocumentTest.ExampleBytes(), System.Text.Encoding.UTF8.GetBytes(envelope),
+        var result = CatalogSignature.Verify(ArtifactTestData.ExampleBytes(), System.Text.Encoding.UTF8.GetBytes(envelope),
             new Dictionary<string, RSA>());
 
         Assert.That(result.Status, Is.EqualTo(CatalogSignatureStatus.MalformedSignature));

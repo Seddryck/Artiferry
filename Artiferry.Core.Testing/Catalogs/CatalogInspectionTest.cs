@@ -12,7 +12,7 @@ public class CatalogInspectionTest
         using var directory = new TestDirectory();
         var file = Path.Combine(directory.Path, "catalog.json");
         var fileSource = CatalogSource.FromFile(file);
-        await File.WriteAllBytesAsync(file, CatalogDocumentTest.ExampleBytes());
+        await File.WriteAllBytesAsync(file, ArtifactTestData.ExampleBytes());
         var embedded = CatalogSource.FromEmbeddedResource(GetType().Assembly, "catalog-1.0.json");
 
         foreach (var source in new[] { fileSource, embedded })
@@ -35,7 +35,7 @@ public class CatalogInspectionTest
             calls++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(CatalogDocumentTest.ExampleBytes()),
+                Content = new ByteArrayContent(ArtifactTestData.ExampleBytes()),
             });
         }));
         var source = CatalogSource.FromHttps(new Uri("https://user:password@example.com/catalog?token=value#fragment"));

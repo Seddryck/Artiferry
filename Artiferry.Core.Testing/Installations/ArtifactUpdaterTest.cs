@@ -84,6 +84,60 @@ public class ArtifactUpdaterTest
         Assert.That(File.Exists(Path.Combine(secondDirectory, "old.txt")), Is.True);
     }
 
+    [TestCase("1.0", null, "1.10")]
+    [TestCase("1.0", "", "1.10")]
+    [TestCase("1.0", "2.0-rc.1", "2.0-rc.1")]
+    [TestCase("1.10-rc.1", "", "1.10")]
+    [TestCase("1.10", "1.10", null)]
+    [TestCase("1.10", "", null)]
+    public async Task VersionSelection_AgreesAcrossEntryPoints(string installed, string? target, string? expected)
+    {
+        using var root = new TestDirectory();
+        var zip = ZipTestData.Create(("test.txt", "payload"));
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path,
+            ("1.9", zip), ("1.10.0", zip), ("1.10", zip), ("2.0-rc.1", zip));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
+        var destination = Path.Combine(root.Path, "installed");
+        var receipt = new InstallationReceipt("sales-schema", installed, "offline", destination);
+        await inventory.RecordAsync(receipt);
+        var host = new ArtifactHostContext("net10.0", "linux-x64", []);
+        var updater = new ArtifactUpdater(catalog, inventory, host, _ => throw new AssertionException("Unexpected fetch"));
+        var request = inventory.Artifact("sales-schema", installed);
+
+        var direct = await updater.PlanAsync(destination, target);
+        var fluent = await request.PlanAsync(catalog, target, hostContext: host);
+        Assert.That(direct.Target?.Version, Is.EqualTo(expected));
+        Assert.That(fluent.Target, Is.SameAs(direct.Target));
+        Assert.That(Directory.Exists(destination), Is.False);
+        if (expected is null)
+            Assert.That(await updater.ApplyAsync(direct), Is.EqualTo(receipt));
+
+        var result = await request.UpdateAsync(catalog, target, hostContext: host);
+        Assert.That(result.Version, Is.EqualTo(expected ?? installed));
+        Assert.That(Directory.Exists(destination), Is.EqualTo(expected is not null));
+        var install = await catalog.Artifact("sales-schema", string.IsNullOrEmpty(target) ? null : target, host)
+            .InstallAsync(Path.Combine(root.Path, "fresh"));
+        Assert.That(install.Version, Is.EqualTo(string.IsNullOrEmpty(target) ? "1.10" : target));
+    }
+
+    [TestCase(" ")]
+    [TestCase("\t")]
+    public async Task Update_WhitespaceTargetIsRejectedAcrossEntryPoints(string target)
+    {
+        using var root = new TestDirectory();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.1", ZipTestData.Create(("file", "content"))));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
+        var directory = Path.Combine(root.Path, "installed");
+        await inventory.RecordAsync(new("sales-schema", "1.0", "offline", directory));
+        var updater = new ArtifactUpdater(catalog, inventory);
+        var request = inventory.Artifact("sales-schema");
+
+        Assert.That(Assert.ThrowsAsync<ArgumentException>(() => updater.PlanAsync(directory, target))!.ParamName, Is.EqualTo("targetVersion"));
+        Assert.That(Assert.ThrowsAsync<ArgumentException>(() => request.PlanAsync(catalog, target))!.ParamName, Is.EqualTo("targetVersion"));
+        Assert.That(Assert.ThrowsAsync<ArgumentException>(() => request.UpdateAsync(catalog, target))!.ParamName, Is.EqualTo("targetVersion"));
+        Assert.That(Directory.Exists(directory), Is.False);
+    }
+
     [Test]
     public async Task Update_FailedInstallPreservesReceipt()
     {

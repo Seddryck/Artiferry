@@ -23,6 +23,6 @@ internal static class ZipTestData
     {
         await File.WriteAllBytesAsync(archiveName, content);
         return new(new ArtifactSource("offline", ArtifactSourceKind.FileZip, "sales-schema", version,
-            ArtifactFetcherTest.Digest(content), archiveName, null));
+            ArtifactTestData.Digest(content), archiveName, null));
     }
 }

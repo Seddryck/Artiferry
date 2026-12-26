@@ -112,6 +112,13 @@ public class ArtifactCompatibilityTest
         var incompatiblePlan = await incompatible.PlanAsync(current.Directory);
         var error = Assert.ThrowsAsync<ArtifactCompatibilityException>(async () => await updater.PlanAsync(current.Directory, "1.1"));
 
+        var request = current.Inventory.Artifact("sales-schema");
+        var fluent = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => request.PlanAsync(catalog, "1.1"));
+        var update = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => request.UpdateAsync(catalog, "1.1"));
+        var install = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => catalog.Artifact("sales-schema", "1.1").ValidateAsync());
+        foreach (var failure in new[] { fluent, update, install })
+            Assert.That(failure!.Compatibility.Diagnostics, Is.EqualTo(error!.Compatibility.Diagnostics));
+
         Assert.That(incompatiblePlan.HasUpdate, Is.False);
         Assert.That(incompatiblePlan.RejectedCandidates.Single().Diagnostics, Has.Count.EqualTo(2));
         Assert.That(plan.HasUpdate, Is.False);
@@ -159,31 +166,8 @@ public class ArtifactCompatibilityTest
 
     private static async Task<Catalog> ReadCatalogAsync(string root, params (string Version, string? Requirements)[] items)
     {
-        var document = JsonNode.Parse(CatalogDocumentTest.ExampleBytes())!;
-        document["sources"] = JsonNode.Parse("""{"offline":{"type":"file-zip","base":"./archives","template":"{id}-{version}.zip"}}""");
-        document["defaultSource"] = "offline";
-
         var zip = ZipTestData.Create(("file.txt", "payload"));
-        var archiveDirectory = Directory.CreateDirectory(Path.Combine(root, "archives")).FullName;
-        var artifacts = new JsonArray();
-        foreach (var (version, requirements) in items)
-        {
-            var artifact = new JsonObject
-            {
-                ["artifact"] = "sales-schema",
-                ["version"] = version,
-                ["digests"] = new JsonObject { ["archive"] = ArtifactFetcherTest.Digest(zip) },
-            };
-            if (requirements is not null)
-                artifact["requires"] = JsonNode.Parse(requirements);
-
-            artifacts.Add(artifact);
-            await File.WriteAllBytesAsync(Path.Combine(archiveDirectory, $"sales-schema-{version}.zip"), zip);
-        }
-
-        document["artifacts"] = artifacts;
-        var path = Path.Combine(root, "catalog.json");
-        await File.WriteAllTextAsync(path, document.ToJsonString());
-        return await new CatalogReader().ReadAsync(CatalogSource.FromFile(path));
+        return await OfflineTestCatalog.CreateAsync(root, items.Select(item =>
+            new OfflineTestCatalog.Entry(item.Version, zip, item.Requirements is null ? null : JsonNode.Parse(item.Requirements))));
     }
 }

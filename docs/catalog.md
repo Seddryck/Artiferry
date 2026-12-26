@@ -97,6 +97,14 @@ var receipt = await request.InstallAsync(destinationDirectory, inventory);
 Call `request.ValidateAsync()` to run the archive checks and callbacks
 without installing.
 
+File and OCI manifest checks run in registration order using the callbacks
+captured for the operation. Cancelling the caller's token stops validation
+and discards any findings. If a callback throws while that token is still
+active, even if its own timeout throws `OperationCanceledException`, Artiferry
+records a `validation-error` and continues. Corrupt ZIP entries still raise
+`ArtifactArchiveException` immediately. A failed or cancelled check preserves
+the existing installation and receipt.
+
 ## Uninstalling an artifact
 
 Select an installed artifact through the inventory. An optional version
@@ -125,7 +133,12 @@ current receipt.
 var receipt = await inventory.Artifact(artifactId).UpdateAsync(catalog);
 ```
 
-Pass `targetVersion` for an exact update. The version in
+For both direct and fluent updates, an omitted, null or empty `targetVersion`
+selects the newest compatible stable upgrade. Whitespace-only targets raise
+`ArgumentException`. An explicit version selects that exact entry, including
+a prerelease. Selecting the installed version leaves it unchanged.
+
+The version in
 `inventory.Artifact(artifactId, installedVersion)` filters the installed
 version. Pass `destinationDirectory` if several installations match, or
 `hostContext` to evaluate artifacts that declare host requirements.

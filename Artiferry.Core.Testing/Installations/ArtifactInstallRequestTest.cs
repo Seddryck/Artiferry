@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Artiferry.Core.Testing;
 
@@ -142,43 +142,17 @@ public class ArtifactInstallRequestTest
         Assert.That(Directory.Exists(destination), Is.False);
     }
 
-    private static async Task<Catalog> CreateCatalogAsync(string directory)
+    private static Task<Catalog> CreateCatalogAsync(string directory)
     {
-        var archives = Directory.CreateDirectory(Path.Combine(directory, "archives")).FullName;
-        var versions = new (string Version, string[] Frameworks)[]
-        {
-            ("1.10", []),
-            ("1.9", []),
-            ("3.0-rc.1", []),
-            ("2.0", ["net10.0"]),
-        };
-        var artifacts = new List<object>();
-        foreach (var (version, frameworks) in versions)
-        {
-            var archive = ZipTestData.Create(("version.txt", version));
-            await File.WriteAllBytesAsync(Path.Combine(archives, $"sales-schema-{version}.zip"), archive);
-            artifacts.Add(new
-            {
-                artifact = "sales-schema",
-                version,
-                digests = new { archive = ArtifactFetcherTest.Digest(archive) },
-                requires = frameworks.Select(tfm => new { type = "dotnet-tfm", anyOf = new[] { tfm } }),
-            });
-        }
+        static OfflineTestCatalog.Entry Entry(string version, string requirements = "[]")
+            => new(version, ZipTestData.Create(("version.txt", version)), JsonNode.Parse(requirements));
 
-        var catalogPath = Path.Combine(directory, "catalog.json");
-        var document = new
-        {
-            schemaVersion = "1.0",
-            defaultSource = "offline",
-            sources = new
-            {
-                other = new { type = "file-zip", @base = "./other-archives", template = "{id}-{version}.zip" },
-                offline = new { type = "file-zip", @base = "./archives", template = "{id}-{version}.zip" },
-            },
-            artifacts,
-        };
-        await File.WriteAllBytesAsync(catalogPath, JsonSerializer.SerializeToUtf8Bytes(document));
-        return await new CatalogReader().ReadAsync(CatalogSource.FromFile(catalogPath));
+        return OfflineTestCatalog.CreateAsync(directory,
+            [
+                Entry("1.10"), Entry("1.9"), Entry("3.0-rc.1"),
+                Entry("2.0", """[{"type":"dotnet-tfm","anyOf":["net10.0"]}]"""),
+            ],
+            document => document["sources"]!["other"] = JsonNode.Parse(
+                """{"type":"file-zip","base":"./other-archives","template":"{id}-{version}.zip"}"""));
     }
 }

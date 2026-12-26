@@ -44,8 +44,7 @@ public sealed class ArtifactFetcher
     private ArtifactFetcher(ArtifactSource source, ArtifactSourceKind kind)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (source.Kind != kind)
-            throw new ArgumentException("The client is incompatible with the artifact source.", nameof(source));
+        ArtifactSourceOptions.RequireClientKind(source, kind);
 
         if (source.ArchiveDigest is null || !source.ArchiveDigest.StartsWith("sha256:", StringComparison.Ordinal)
             || source.ArchiveDigest.Length != 71 || !source.ArchiveDigest[7..].All(Uri.IsHexDigit))
@@ -71,8 +70,7 @@ public sealed class ArtifactFetcher
     public ArtifactFetcher AddOciManifestValidation(OciManifestValidation validation)
     {
         ArgumentNullException.ThrowIfNull(validation);
-        if (Source.Kind != ArtifactSourceKind.Oci)
-            throw new InvalidOperationException("OCI manifest validation requires an OCI source.");
+        ArtifactSourceOptions.RequireManifestSource(Source);
 
         lock (ociManifestValidations)
             ociManifestValidations.Add(validation);
@@ -81,17 +79,7 @@ public sealed class ArtifactFetcher
 
     /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
     public ArtifactFetcher AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
-        => AddOciManifestValidation(CreateManifestValidation(predicate, code, message));
-
-    internal static OciManifestValidation CreateManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
-    {
-        ArgumentNullException.ThrowIfNull(predicate);
-        ArgumentException.ThrowIfNullOrWhiteSpace(code);
-        ArgumentException.ThrowIfNullOrWhiteSpace(message);
-
-        return (manifest, _) => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(
-            predicate(manifest) ? [] : [new ArtifactViolation(code, message)]);
-    }
+        => AddOciManifestValidation(ArtifactSourceOptions.CreateManifestValidation(predicate, code, message));
 
     public async Task<Stream> FetchAsync(CancellationToken cancellationToken = default)
     {
@@ -163,7 +151,8 @@ public sealed class ArtifactFetcher
 
             using var json = JsonDocument.Parse(bytes);
             layer = FindLayer(json.RootElement, source.ArchiveDigest);
-            await ValidateOciManifestAsync(json.RootElement, callbacks, token).ConfigureAwait(false);
+            await ValidationRunner.RunAsync(callbacks, callback => callback(json.RootElement, token),
+                "OCI manifest validation", token).ConfigureAwait(false);
         }
         catch (JsonException exception)
         {
@@ -175,32 +164,6 @@ public sealed class ArtifactFetcher
         }
 
         return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
-    }
-
-    private static async Task ValidateOciManifestAsync(
-        JsonElement manifest, OciManifestValidation[] callbacks, CancellationToken token)
-    {
-        if (callbacks.Length == 0)
-            return;
-
-        var violations = new List<ArtifactViolation>();
-        for (var index = 0; index < callbacks.Length; index++)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var findings = await callbacks[index](manifest, token).ConfigureAwait(false);
-                violations.AddRange(findings);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
-            {
-                violations.Add(new("validation-error", $"OCI manifest validation {index + 1} failed: {exception.Message}"));
-            }
-        }
-
-        token.ThrowIfCancellationRequested();
-        if (violations.Count > 0)
-            throw new ArtifactValidationException(violations);
     }
 
     private static Descriptor FindLayer(JsonElement manifest, string archiveDigest)

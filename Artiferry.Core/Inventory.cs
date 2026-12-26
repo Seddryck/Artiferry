@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Artiferry.Core;
 
-public class Inventory
+public partial class Inventory
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -65,17 +65,15 @@ public class Inventory
         cancellationToken.ThrowIfCancellationRequested();
         var stored = Encode(Normalize(receipt));
         EnsureOutsideInstallation(stored.Directory);
-        await using var lease = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
-        entries[stored.Directory] = stored;
-        await SaveAsync(entries.Values, cancellationToken).ConfigureAwait(false);
+        await using var session = await BeginWriteAsync(cancellationToken).ConfigureAwait(false);
+        await session.RecordAsync(stored, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<InstallationReceipt?> FindAsync(string directory, CancellationToken cancellationToken = default)
     {
         var key = DirectoryPaths.Normalize(directory);
         var entries = await ReadAsync(cancellationToken).ConfigureAwait(false);
-        return entries.TryGetValue(key, out var stored) ? Decode(stored) : null;
+        return Find(entries, key);
     }
 
     public async Task<IReadOnlyList<InstallationReceipt>> ListAsync(CancellationToken cancellationToken = default)
@@ -87,21 +85,26 @@ public class Inventory
     public async Task<bool> RemoveAsync(string directory, CancellationToken cancellationToken = default)
     {
         var key = DirectoryPaths.Normalize(directory);
-        await using var lease = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        return await RemoveUnderLockAsync(key, cancellationToken).ConfigureAwait(false);
+        await using var session = await BeginWriteAsync(cancellationToken).ConfigureAwait(false);
+        return await session.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<InstallationReceipt?> FindArtifactAsync(
         string id, string? version, string? destinationDirectory, CancellationToken cancellationToken)
+        => FindArtifact(await ReadAsync(cancellationToken).ConfigureAwait(false), id, version, destinationDirectory);
+
+    private InstallationReceipt? Find(Dictionary<string, StoredReceipt> entries, string key)
+        => entries.TryGetValue(key, out var stored) ? Decode(stored) : null;
+
+    private InstallationReceipt? FindArtifact(Dictionary<string, StoredReceipt> entries, string id, string? version, string? destinationDirectory)
     {
         if (destinationDirectory is not null)
         {
-            var receipt = await FindAsync(destinationDirectory, cancellationToken).ConfigureAwait(false);
+            var receipt = Find(entries, DirectoryPaths.Normalize(destinationDirectory));
             return receipt is not null && Matches(receipt) ? receipt : null;
         }
 
-        var receipts = await ListAsync(cancellationToken).ConfigureAwait(false);
-        var matches = receipts.Where(Matches).Take(2).ToArray();
+        var matches = entries.Values.Select(Decode).Where(Matches).Take(2).ToArray();
         if (matches.Length > 1)
             throw new InvalidOperationException($"Artifact '{id}' matches multiple installations. Specify a destination directory.");
 
@@ -109,58 +112,6 @@ public class Inventory
 
         bool Matches(InstallationReceipt receipt)
             => receipt.Artifact == id && (version is null || receipt.Version == version);
-    }
-
-    internal async Task<bool> RemoveUnderLockAsync(string directory, CancellationToken token)
-    {
-        var entries = await ReadAsync(token).ConfigureAwait(false);
-        if (!entries.Remove(directory))
-            return false;
-
-        await SaveAsync(entries.Values, token).ConfigureAwait(false);
-        return true;
-    }
-
-    internal async Task<FileStream> AcquireWriteLockAsync(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException exception) when (IsLockContention(exception))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), token).ConfigureAwait(false);
-            }
-        }
-    }
-
-    internal async Task<InstallationReceipt> RecordCommittedUnderLockAsync(InstallationReceipt receipt)
-    {
-        try
-        {
-            // The files are committed. Finish recording independently of caller cancellation.
-            var entries = await ReadAsync(CancellationToken.None).ConfigureAwait(false);
-            var stored = Encode(receipt);
-            if (stored.Metadata is null && entries.TryGetValue(receipt.Directory, out var previous)
-                && previous.Artifact == receipt.Artifact && previous.Metadata is { } metadata)
-            {
-                stored = stored with { Metadata = metadata };
-                receipt = Decode(stored);
-            }
-
-            entries[stored.Directory] = stored;
-            await SaveAsync(entries.Values, CancellationToken.None).ConfigureAwait(false);
-            return receipt;
-        }
-        catch (Exception exception)
-        {
-            throw new InventoryUpdateException(receipt, exception);
-        }
     }
 
     internal void ValidateMetadata(IArtifactMetadata? metadata)
@@ -230,7 +181,7 @@ public class Inventory
         }
     }
 
-    private async Task<Dictionary<string, StoredReceipt>> ReadAsync(CancellationToken token)
+    internal virtual async Task<Dictionary<string, StoredReceipt>> ReadAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var entries = new Dictionary<string, StoredReceipt>(DirectoryPaths.Comparer);
@@ -260,7 +211,7 @@ public class Inventory
         return entries;
     }
 
-    private async Task SaveAsync(IEnumerable<StoredReceipt> receipts, CancellationToken token)
+    internal virtual async Task SaveAsync(IEnumerable<StoredReceipt> receipts, CancellationToken token)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         var ownsTemporary = false;
@@ -283,7 +234,7 @@ public class Inventory
         }
     }
 
-    private sealed record StoredReceipt(string Artifact, string Version, string Source, string Directory,
+    internal sealed record StoredReceipt(string Artifact, string Version, string Source, string Directory,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Metadata)
     {
         internal InstallationReceipt ToReceipt() => new(Artifact, Version, Source, Directory);

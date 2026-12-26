@@ -57,13 +57,78 @@ public class ConnectorCatalogBuilderTest
         foreach (var (version, archive) in new[] { ("1.0.0", first), ("2.0.0", second) })
         {
             var artifact = catalog.GetArtifact("fixture", version);
-            Assert.That(artifact.ArchiveDigest, Is.EqualTo(ArtifactFetcherTest.Digest(archive)));
+            Assert.That(artifact.ArchiveDigest, Is.EqualTo(ArtifactTestData.Digest(archive)));
             Assert.That(File.Exists(Path.Combine(relocated, "archives", "fixture", version + ".zip")), Is.True);
             await using var fetched = await new ArtifactFetcher(artifact.GetSource()).FetchAsync();
             using var copy = new MemoryStream();
             await fetched.CopyToAsync(copy);
             Assert.That(copy.ToArray(), Is.EqualTo(archive));
         }
+    }
+
+    [Test]
+    public async Task Publishers_ShareEntryFormatAndKeepTheirOwnOrderingAndSources()
+    {
+        using var root = new TestDirectory();
+        using var key = RSA.Create(2048);
+        var input = Directory.CreateDirectory(Path.Combine(root.Path, "input")).FullName;
+        var packs = new[] { CreatePack("zeta"), CreatePack("alpha", "2.0.0"), CreatePack("alpha") };
+        var builder = new ConnectorCatalogBuilder();
+        async Task<ConnectorCatalogBuildResult> BuildAsync(string name, IEnumerable<byte[]> archives)
+        {
+            var index = 0;
+            foreach (var archive in archives)
+                await File.WriteAllBytesAsync(Path.Combine(input, $"{index++}.zip"), archive);
+
+            return await builder.BuildAsync(input, Path.Combine(root.Path, name), key, "publisher");
+        }
+
+        var snapshot = await BuildAsync("first", packs);
+        var repeated = await BuildAsync("second", packs.AsEnumerable().Reverse());
+        var bytes = await File.ReadAllBytesAsync(snapshot.CatalogPath);
+        Assert.That(await File.ReadAllBytesAsync(repeated.CatalogPath), Is.EqualTo(bytes));
+        var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(snapshot.CatalogPath));
+        Assert.That(catalog.Artifacts.Select(e => e.Artifact + "/" + e.Version),
+            Is.EqualTo(new[] { "alpha/1.0.0", "alpha/2.0.0", "zeta/1.0.0" }));
+
+        var mirror = await catalog.Mirror(catalog.Artifacts.Reverse().Select(e => new MirrorSelection(e.Artifact, e.Version)))
+            .WriteTo(Path.Combine(root.Path, "mirror")).CreateAsync();
+        var original = JsonNode.Parse(bytes)!;
+        var copy = JsonNode.Parse(await File.ReadAllBytesAsync(mirror.CatalogPath))!;
+        Assert.That(original["defaultSource"]!.GetValue<string>(), Is.EqualTo("archives"));
+        Assert.That(copy["defaultSource"]!.GetValue<string>(), Is.EqualTo("mirror"));
+        Assert.That(JsonNode.DeepEquals(original["sources"]!["archives"], copy["sources"]!["mirror"]), Is.True);
+        Assert.That(original["sources"]!["archives"]!["base"]!.GetValue<string>(), Is.EqualTo("./archives"));
+        Assert.That(original["sources"]!["archives"]!["template"]!.GetValue<string>(), Is.EqualTo("{id}/{version}.zip"));
+
+        var mirrored = await Catalog.OpenAsync(CatalogSource.FromFile(mirror.CatalogPath));
+        Assert.That(mirrored.FormatVersion, Is.EqualTo("1.0"));
+        Assert.That(mirrored.Artifacts.Count, Is.EqualTo(packs.Length));
+        for (var index = 0; index < packs.Length; index++)
+        {
+            Assert.That(JsonNode.DeepEquals(copy["artifacts"]![index], original["artifacts"]![packs.Length - index - 1]), Is.True);
+            var entry = mirrored.Artifacts[index];
+            Assert.That(entry.ArchiveDigest, Is.EqualTo(ArtifactTestData.Digest(packs[index])));
+            await using var fetched = await new ArtifactFetcher(entry.GetSource()).FetchAsync();
+            Assert.That(fetched.Length, Is.EqualTo(packs[index].Length));
+        }
+
+        var signature = await File.ReadAllBytesAsync(snapshot.SignaturePath);
+        var keys = new Dictionary<string, RSA> { ["publisher"] = key };
+        Assert.That(CatalogSignature.Verify(bytes, signature, keys).Status, Is.EqualTo(CatalogSignatureStatus.Valid));
+        bytes[0] ^= 1;
+        Assert.That(CatalogSignature.Verify(bytes, signature, keys).Status, Is.EqualTo(CatalogSignatureStatus.InvalidSignature));
+    }
+
+    [Test]
+    public async Task Build_SigningFailureCleansStaging()
+    {
+        using var root = new TestDirectory();
+        using var key = RSA.Create(2048);
+        await File.WriteAllBytesAsync(Path.Combine(root.Path, "pack.zip"), CreatePack());
+        var output = Path.Combine(root.Path, "snapshot");
+        Assert.ThrowsAsync<ArgumentException>(() => new ConnectorCatalogBuilder().BuildAsync(root.Path, output, key, ""));
+        AssertUnpublished(root.Path, output);
     }
 
     [TestCase("invalid-json", "invalid JSON")]
