@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Artiferry.Core;
 
-public class InstallationInventory
+public class Inventory
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -15,12 +15,12 @@ public class InstallationInventory
     private readonly string path;
     private readonly Type? metadataType;
 
-    public InstallationInventory(string inventoryPath)
+    public Inventory(string inventoryPath)
         : this(inventoryPath, null)
     {
     }
 
-    internal InstallationInventory(string inventoryPath, Type? metadataType)
+    internal Inventory(string inventoryPath, Type? metadataType)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inventoryPath);
         path = Path.GetFullPath(inventoryPath);
@@ -30,6 +30,34 @@ public class InstallationInventory
             throw new ArgumentException("Configure a concrete receipt metadata type.", nameof(metadataType));
 
         this.metadataType = metadataType;
+    }
+
+    /// <summary>Opens a local inventory and validates any existing receipts.</summary>
+    public static async Task<Inventory> OpenAsync(string inventoryPath, CancellationToken cancellationToken = default)
+    {
+        var inventory = new Inventory(inventoryPath);
+        await inventory.ListAsync(cancellationToken).ConfigureAwait(false);
+        return inventory;
+    }
+
+    /// <summary>Opens a local inventory and validates receipts using the configured metadata type.</summary>
+    public static async Task<Inventory<TMetadata>> OpenAsync<TMetadata>(
+        string inventoryPath, CancellationToken cancellationToken = default)
+        where TMetadata : IArtifactMetadata
+    {
+        var inventory = new Inventory<TMetadata>(inventoryPath);
+        await inventory.ListAsync(cancellationToken).ConfigureAwait(false);
+        return inventory;
+    }
+
+    /// <summary>Selects an installed artifact by ID and optional exact version.</summary>
+    public InstalledArtifactRequest Artifact(string id, string? version = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (version is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(version);
+
+        return new(this, id, version);
     }
 
     public async Task RecordAsync(InstallationReceipt receipt, CancellationToken cancellationToken = default)
@@ -61,6 +89,26 @@ public class InstallationInventory
         var key = DirectoryPaths.Normalize(directory);
         await using var lease = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
         return await RemoveUnderLockAsync(key, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<InstallationReceipt?> FindArtifactAsync(
+        string id, string? version, string? destinationDirectory, CancellationToken cancellationToken)
+    {
+        if (destinationDirectory is not null)
+        {
+            var receipt = await FindAsync(destinationDirectory, cancellationToken).ConfigureAwait(false);
+            return receipt is not null && Matches(receipt) ? receipt : null;
+        }
+
+        var receipts = await ListAsync(cancellationToken).ConfigureAwait(false);
+        var matches = receipts.Where(Matches).Take(2).ToArray();
+        if (matches.Length > 1)
+            throw new InvalidOperationException($"Artifact '{id}' matches multiple installations. Specify a destination directory.");
+
+        return matches.SingleOrDefault();
+
+        bool Matches(InstallationReceipt receipt)
+            => receipt.Artifact == id && (version is null || receipt.Version == version);
     }
 
     internal async Task<bool> RemoveUnderLockAsync(string directory, CancellationToken token)
@@ -111,7 +159,7 @@ public class InstallationInventory
         }
         catch (Exception exception)
         {
-            throw new InstallationInventoryUpdateException(receipt, exception);
+            throw new InventoryUpdateException(receipt, exception);
         }
     }
 

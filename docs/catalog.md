@@ -40,6 +40,12 @@ version and exposes skipped versions in `UpdatePlan.RejectedCandidates`.
 An incompatible explicit version raises `ArtifactCompatibilityException`.
 Entries with requirements need a host context to be eligible.
 
+## Opening a catalog
+
+Pass a `CatalogSource` to `Catalog.OpenAsync`. Use `CatalogSource.FromFile`
+for a local file, `CatalogSource.FromHttps` for an HTTPS address, or
+`CatalogSource.FromEmbeddedResource` for an assembly resource.
+
 ## Reading catalog bytes
 
 When the caller already has a catalog snapshot, pass its bytes or open
@@ -48,6 +54,111 @@ is read from its current position and remains open. Pass `baseDirectory`
 for relative `file-zip` sources and `expectedSha256` to verify a pinned
 digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
 
+## Installing an artifact
+
+```csharp
+var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(catalogPath));
+var latest = await catalog.Artifact(artifactId).InstallAsync(latestDirectory);
+var exact = await catalog.Artifact(artifactId, "2.4.0").InstallAsync(exactDirectory);
+```
+
+Omit the version to install the newest compatible stable version. Supply a
+version to install that exact catalog entry, including a prerelease. A missing
+or incompatible exact version fails. Use the named `hostContext` argument
+to evaluate versions that declare host requirements.
+
+Both forms use the catalog's `defaultSource` to locate the archive. If no
+default is declared, a single available source is used. To override this, use
+`FromSource(name)` with a name from the catalog's `sources`. If that source
+is unavailable for the selected version, the request fails. The destination
+must be new.
+
+To record the receipt automatically, pass a local inventory to the install.
+
+```csharp
+var inventory = await Inventory.OpenAsync(inventoryPath);
+var receipt = await catalog.Artifact(artifactId).InstallAsync(destinationDirectory, inventory);
+```
+
+Opening validates any existing receipts. A missing file starts as an empty
+inventory and is created when receipts are first recorded. Use
+`Inventory.OpenAsync<TMetadata>(inventoryPath)` to read receipts with your
+application's metadata type.
+
+Register package checks with `AddValidation`. Each callback receives the
+archive's files and a cancellation token. Return an empty list to accept
+the package or return `ArtifactViolation` entries to reject it.
+
+```csharp
+var request = catalog.Artifact(artifactId).AddValidation(ValidatePackage);
+var receipt = await request.InstallAsync(destinationDirectory, inventory);
+```
+
+Call `request.ValidateAsync()` to run the archive checks and callbacks
+without installing.
+
+## Uninstalling an artifact
+
+Select an installed artifact through the inventory. An optional version
+matches an exact receipt version.
+
+```csharp
+var inventory = await Inventory.OpenAsync(inventoryPath);
+var removed = await inventory.Artifact(artifactId).UninstallAsync();
+```
+
+If several installations match, pass the destination directory. The operation
+returns `false` when no receipt matches the ID, version, and destination you supply.
+
+```csharp
+var removed = await inventory.Artifact(artifactId, "2.4.0").UninstallAsync(destinationDirectory);
+```
+
+## Updating an artifact
+
+Select an installation through the inventory and pass the catalog to update it
+in place. By default, the updater installs the newest compatible stable version
+newer than the installed version. If no update is available, it returns the
+current receipt.
+
+```csharp
+var receipt = await inventory.Artifact(artifactId).UpdateAsync(catalog);
+```
+
+Pass `targetVersion` for an exact update. The version in
+`inventory.Artifact(artifactId, installedVersion)` filters the installed
+version. Pass `destinationDirectory` if several installations match, or
+`hostContext` to evaluate artifacts that declare host requirements.
+
+```csharp
+var receipt = await inventory.Artifact(artifactId).UpdateAsync(
+    catalog, targetVersion: "2.4.0", destinationDirectory: destinationDirectory);
+```
+
+Use `PlanAsync` with the same arguments to preview the update. Inspect
+`HasUpdate`, `Target`, and `RejectedCandidates` on the returned plan.
+
+```csharp
+var plan = await inventory.Artifact(artifactId).PlanAsync(
+    catalog, targetVersion: "2.4.0", destinationDirectory: destinationDirectory);
+```
+
+Use the same archive source and OCI options as for install. Planning selects
+the catalog source without contacting the registry or running manifest checks.
+Applying the plan uses the OCI client and checks configured when it was created.
+
+```csharp
+var request = inventory.Artifact(artifactId)
+    .FromSource("oci")
+    .WithOciRegistryClient(new OciRegistryClient(credentials))
+    .AddOciManifestValidation(ValidateManifest);
+
+var plan = await request.PlanAsync(catalog);
+var receipt = await new ArtifactUpdater(catalog, inventory).ApplyAsync(plan);
+```
+
+Use `request.UpdateAsync(catalog)` to update directly with the same options.
+
 ## OCI downloads
 
 An OCI manifest must contain exactly one layer. The layer must use the
@@ -55,8 +166,9 @@ An OCI manifest must contain exactly one layer. The layer must use the
 Artiferry checks the pinned manifest and the layer descriptor before requesting
 the blob, then verifies the downloaded archive digest.
 
-Configure credentials with `OciRegistryClient` and pass it to
-`ArtifactFetcher`. Credentials are scoped to the registry's HTTPS scheme,
+Configure credentials with `OciRegistryClient` and pass it to the fluent
+installer with `WithOciRegistryClient`. The client can also be passed directly
+to `ArtifactFetcher`. Credentials are scoped to the registry's HTTPS scheme,
 host, and effective port. Artiferry rejects authentication challenges pointing
 to another origin and follows off-origin HTTPS download redirects anonymously.
 The constructor accepting the ORAS SDK's concrete authenticated `Client`
@@ -66,24 +178,58 @@ Applications using a custom ORAS `IClient` should migrate to
 
 ### Custom OCI manifest validation
 
-Register application-specific checks on the fetcher. Each receives the
+Register application-specific checks on the fluent install request or on the
+fetcher. Each receives the
 complete read-only manifest JSON after digest verification and before any
 request for the archive blob.
 
 ```csharp
-var fetcher = new ArtifactFetcher(source, new OciRegistryClient())
+var receipt = await catalog.Artifact(artifactId)
+    .FromSource("oci")
+    .WithOciRegistryClient(new OciRegistryClient(credentials))
     .AddOciManifestValidation(
         manifest => manifest.TryGetProperty("artifactType", out var type)
             && type.ValueKind == JsonValueKind.String
             && type.GetString() == "application/vnd.duburl.connector.v1",
         "artifact-type",
-        "Expected a DubUrl connector pack.");
+        "Expected a DubUrl connector pack.")
+    .InstallAsync(destinationDirectory, inventory);
 ```
 
 Use the `OciManifestValidation` overload for asynchronous checks or to report
 multiple violations, including checks on nested extension fields. A failed
 check throws `ArtifactValidationException` with the reported codes and
 messages. The ZIP blob is requested only if all checks pass.
+
+## Mirroring a catalog
+
+Use `catalog.Mirror()` to copy every version. Pass an artifact ID to select
+all its versions, pass an ID and version for an exact match, or pass a list of
+`MirrorSelection` pairs. `FromSource(name)` selects a named upstream archive
+source. If omitted, Artiferry uses the catalog default or the sole available
+source per entry when there is no default. Every selected entry must have a
+resolvable source before any archive is downloaded.
+
+```csharp
+var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(upstreamPath));
+var offline = await catalog.Mirror()
+    .WithCatalogLocation(CatalogSource.FromFile(Path.Combine(outputDirectory, "catalog.json")))
+    .CreateAsync();
+
+var hosted = await catalog.Mirror("sales-schema", "1.1")
+    .FromSource("oci")
+    .WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/releases/connectors.json")))
+    .WriteTo(hostedOutputDirectory)
+    .CreateAsync();
+```
+
+An offline catalog reads from the `archives` directory next to it. Use
+`WriteTo(outputDirectory)` alone to create an offline `catalog.json`. For an
+HTTPS catalog, `WriteTo` supplies the local output directory. In the example,
+publish its contents under `https://mirror.example/releases/` so clients can
+fetch the ZIPs from that URL's `archives/` directory. The mirror destination
+must be new. It becomes visible after the complete bundle is validated and
+written.
 
 ## Building a signed connector snapshot
 

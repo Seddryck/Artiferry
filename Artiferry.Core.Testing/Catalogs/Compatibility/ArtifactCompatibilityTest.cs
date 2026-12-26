@@ -75,6 +75,31 @@ public class ArtifactCompatibilityTest
     }
 
     [Test]
+    public async Task FluentUpdate_UsesNewestCompatibleStableVersionAndReturnsCurrentWhenUpToDate()
+    {
+        using var root = new TestDirectory();
+        var catalog = await ReadCatalogAsync(root.Path, ("1.1", null), ("1.2", Requirements),
+            ("1.3", """[{"type":"dotnet-tfm","anyOf":["net10.0"]}]"""), ("2.0-rc.1", null));
+        var current = await RecordCurrentAsync(root.Path);
+        var host = new ArtifactHostContext("net8.0", "win-x64", [new AssemblyName("DubUrl.Core, Version=2.0.0.0")]);
+        var artifact = current.Inventory.Artifact("sales-schema");
+
+        var plan = await artifact.PlanAsync(catalog, hostContext: host);
+        var updated = await artifact.UpdateAsync(catalog, hostContext: host);
+        var upToDate = await artifact.UpdateAsync(catalog, hostContext: host);
+        var noUpdate = await artifact.PlanAsync(catalog, hostContext: host);
+
+        Assert.That(plan.RejectedCandidates.Single().Artifact.Version, Is.EqualTo("1.3"));
+        Assert.That(plan.Target?.Version, Is.EqualTo(updated.Version));
+        Assert.That(noUpdate.HasUpdate, Is.False);
+        Assert.That(updated.Version, Is.EqualTo("1.2"));
+        Assert.That(updated.Source, Is.EqualTo("offline"));
+        Assert.That(updated.Directory, Is.EqualTo(current.Directory));
+        Assert.That(upToDate, Is.EqualTo(updated));
+        Assert.That(await current.Inventory.FindAsync(current.Directory), Is.EqualTo(updated));
+    }
+
+    [Test]
     public async Task Plan_OnlyIncompatibleCandidatesOrMissingContext_ProvidesNoTargetAndReasons()
     {
         using var root = new TestDirectory();
@@ -124,10 +149,10 @@ public class ArtifactCompatibilityTest
         Assert.That(ArtifactCompatibility.Evaluate(artifact, null).IsCompatible, Is.False);
     }
 
-    private static async Task<(InstallationInventory Inventory, string Directory)> RecordCurrentAsync(string root)
+    private static async Task<(Inventory Inventory, string Directory)> RecordCurrentAsync(string root)
     {
         var destination = Path.Combine(root, "installed");
-        var inventory = new InstallationInventory(Path.Combine(root, "installed.json"));
+        var inventory = new Inventory(Path.Combine(root, "installed.json"));
         await inventory.RecordAsync(new("sales-schema", "1.0", "offline", destination));
         return (inventory, destination);
     }

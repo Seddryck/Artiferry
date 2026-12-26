@@ -33,8 +33,9 @@ public class ArtifactMirrorTest
         Assert.That(actual.ToArray(), Is.EqualTo(wanted));
     }
 
-    [Test]
-    public async Task Mirror_FromOci_HttpsCatalogFetchesWithoutTheRegistry()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Mirror_FromOci_HttpsCatalogFetchesWithoutTheRegistry(bool useFluentApi)
     {
         using var root = new TestDirectory();
         var zip = ZipTestData.Create(("artifact.txt", "mirrored"));
@@ -48,7 +49,12 @@ public class ArtifactMirrorTest
         var upstream = new
         {
             schemaVersion = "1.0",
-            sources = new { oci = new { type = "oci", @base = "registry.example/artifacts", template = "{id}@{manifestDigest}" } },
+            sources = new
+            {
+                oci = new { type = "oci", @base = "registry.example/artifacts", template = "{id}@{manifestDigest}" },
+                offline = new { type = "file-zip", @base = "./archives", template = "{id}/{version}.zip" },
+            },
+            defaultSource = useFluentApi ? "offline" : "oci",
             artifacts = new[]
             {
                 new { artifact = "sales-schema", version = "1.0", digests = new { archive = zipDigest, manifest = manifestDigest } },
@@ -77,8 +83,16 @@ public class ArtifactMirrorTest
         }));
         var mirror = new ArtifactMirror(catalog, source => new ArtifactFetcher(source, new OciRegistryClient(registryClient)));
         var output = Path.Combine(root.Path, "mirror");
-        var result = await mirror.CreateAsync(MirrorTarget.Https(output, new Uri("https://mirror.example/artifacts")),
-            [new("sales-schema", "1.0")]);
+        var result = useFluentApi
+            ? await catalog.Mirror("sales-schema", "1.0")
+                .FromSource("oci")
+                .WithOciRegistryClient(new OciRegistryClient(registryClient))
+                .WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/artifacts/connectors.json")))
+                .WriteTo(output)
+                .CreateAsync()
+            : await mirror.CreateAsync(MirrorTarget.Https(output, new Uri("https://mirror.example/artifacts")),
+                [new("sales-schema", "1.0")]);
+        Assert.That(result.CatalogPath, Is.EqualTo(Path.Combine(output, useFluentApi ? "connectors.json" : "catalog.json")));
         registryAvailable = false;
 
         var mirrored = await new CatalogReader().ReadAsync(CatalogSource.FromFile(result.CatalogPath));
@@ -96,6 +110,78 @@ public class ArtifactMirrorTest
 
         Assert.That(actual.ToArray(), Is.EqualTo(zip));
         Assert.That(registryRequests, Is.EqualTo(2));
+    }
+
+    [TestCase("all", "1.0,1.1")]
+    [TestCase("artifact", "1.0,1.1")]
+    [TestCase("exact", "1.0")]
+    [TestCase("list", "1.1")]
+    public async Task Mirror_FluentSelection_CreatesTheRequestedOfflineCatalog(string selection, string expectedVersions)
+    {
+        using var root = new TestDirectory();
+        var zip = ZipTestData.Create(("test.txt", "contents"));
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.0", zip), ("1.1", zip));
+        var request = selection switch
+        {
+            "all" => catalog.Mirror(),
+            "artifact" => catalog.Mirror("sales-schema"),
+            "exact" => catalog.Mirror("sales-schema", "1.0"),
+            _ => catalog.Mirror([new("sales-schema", "1.1")]),
+        };
+        var output = Path.Combine(root.Path, "mirror");
+        var path = Path.Combine(output, selection == "all" ? "catalog.json" : "connectors.json");
+        var result = await (selection == "all" ? request.WriteTo(output) : request.WithCatalogLocation(CatalogSource.FromFile(path)))
+            .CreateAsync();
+
+        Assert.That(result.CatalogPath, Is.EqualTo(path));
+        var mirrored = await Catalog.OpenAsync(CatalogSource.FromFile(path));
+        Assert.That(mirrored.GetVersions("sales-schema"), Is.EqualTo(expectedVersions.Split(',')));
+        foreach (var entry in mirrored.Artifacts)
+            Assert.That(entry.GetSource().Location, Is.EqualTo(Path.Combine(output, "archives", entry.Artifact, entry.Version + ".zip")));
+    }
+
+    [Test]
+    public async Task Mirror_UnavailableSource_ReportsEveryAffectedEntryBeforeCreatingOutput()
+    {
+        using var root = new TestDirectory();
+        var zip = ZipTestData.Create(("test.txt", "contents"));
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.0", zip), ("1.1", zip));
+        var output = Path.Combine(root.Path, "mirror");
+
+        var failure = Assert.ThrowsAsync<AggregateException>(() =>
+            catalog.Mirror().FromSource("missing").WriteTo(output).CreateAsync());
+
+        Assert.That(failure!.InnerExceptions.Select(exception => exception.Message),
+            Is.EqualTo(new[]
+            {
+                "Cannot resolve the mirror source for 'sales-schema' version '1.0'. The selected source is unavailable for this artifact.",
+                "Cannot resolve the mirror source for 'sales-schema' version '1.1'. The selected source is unavailable for this artifact.",
+            }));
+        Assert.That(Directory.Exists(output), Is.False);
+    }
+
+    [TestCase("empty selection")]
+    [TestCase("missing output")]
+    [TestCase("missing filename")]
+    [TestCase("encoded separator")]
+    public async Task Mirror_FluentInvalidRequest_LeavesDestinationUnpublished(string failure)
+    {
+        using var root = new TestDirectory();
+        var zip = ZipTestData.Create(("test.txt", "contents"));
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.0", zip));
+        var output = Path.Combine(root.Path, "mirror");
+
+        var request = failure switch
+        {
+            "empty selection" => catalog.Mirror(Array.Empty<MirrorSelection>()).WriteTo(output),
+            "missing output" => catalog.Mirror().WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/catalog.json"))),
+            "missing filename" => catalog.Mirror().WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/releases/"))).WriteTo(output),
+            _ => catalog.Mirror().WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/releases/path%2Fcatalog.json"))).WriteTo(output),
+        };
+
+        Assert.ThrowsAsync(Is.TypeOf(failure == "missing output" ? typeof(InvalidOperationException) : typeof(ArgumentException)),
+            async () => await request.CreateAsync());
+        Assert.That(Directory.Exists(output), Is.False);
     }
 
     [TestCase("missing")]

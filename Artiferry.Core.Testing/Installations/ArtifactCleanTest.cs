@@ -6,7 +6,7 @@ public class ArtifactCleanTest
     public async Task Clean_RemovesAllAndCanBeRepeatedOnEmptyInventory()
     {
         using var root = new TestDirectory();
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var uninstaller = new ArtifactUninstaller(inventory);
         await uninstaller.CleanAsync();
 
@@ -24,7 +24,7 @@ public class ArtifactCleanTest
     public async Task Clean_StopsAtFailureAndCanRetryRemainingReceipts()
     {
         using var root = new TestDirectory();
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var first = await CreateInstallationAsync(inventory, root.Path, "first");
         var blocked = new InstallationReceipt("example", "1.0", "local", Path.Combine(root.Path, "blocked"));
         await File.WriteAllTextAsync(blocked.Directory, "unexpected file");
@@ -49,7 +49,7 @@ public class ArtifactCleanTest
     {
         using var root = new TestDirectory();
         using var cancellation = new CancellationTokenSource();
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var first = await CreateInstallationAsync(inventory, root.Path, "first");
         var second = await CreateInstallationAsync(inventory, root.Path, "second");
         var uninstaller = new ArtifactUninstaller(inventory);
@@ -69,7 +69,7 @@ public class ArtifactCleanTest
         Assert.That(await inventory.FindAsync(Path.Combine(root.Path, "added")), Is.Not.Null);
     }
 
-    private static async Task<InstallationReceipt> CreateInstallationAsync(InstallationInventory inventory, string root, string name)
+    private static async Task<InstallationReceipt> CreateInstallationAsync(Inventory inventory, string root, string name)
     {
         var directory = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
         await File.WriteAllTextAsync(Path.Combine(directory, "artifact.txt"), name);

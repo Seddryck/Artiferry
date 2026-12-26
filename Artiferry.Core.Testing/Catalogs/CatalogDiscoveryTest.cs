@@ -38,7 +38,7 @@ public class CatalogDiscoveryTest
     }
 
     [Test]
-    public async Task Read_File_ResolvesRelativeZipFromCatalogDirectory()
+    public async Task Open_File_ResolvesRelativeZipFromCatalogDirectory()
     {
         using var root = new TestDirectory();
         var bundle = Directory.CreateDirectory(Path.Combine(root.Path, "bundle")).FullName;
@@ -49,7 +49,7 @@ public class CatalogDiscoveryTest
         await File.WriteAllTextAsync(Path.Combine(bundle, "catalog.json"), json.ToJsonString());
         Directory.Move(bundle, relocated);
 
-        var catalog = await new CatalogReader().ReadAsync(CatalogSource.FromFile(Path.Combine(relocated, "catalog.json")));
+        var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(Path.Combine(relocated, "catalog.json")));
         var source = catalog.GetArtifact("sales-schema", "1.0").GetSource();
 
         Assert.That(source.Kind, Is.EqualTo(ArtifactSourceKind.FileZip));
@@ -57,14 +57,24 @@ public class CatalogDiscoveryTest
     }
 
     [Test]
-    public async Task Read_Embedded_ReturnsSnapshotAndReportsMissingResource()
+    public void Open_Https_ForwardsCancellation()
     {
-        var reader = new CatalogReader();
-        var catalog = await reader.ReadAsync(CatalogSource.FromEmbeddedResource(GetType().Assembly, "catalog-1.0.json"));
+        var source = CatalogSource.FromHttps(new Uri("https://example.com/catalog"));
+        var cancellationToken = new CancellationToken(canceled: true);
+
+        var error = Assert.CatchAsync<OperationCanceledException>(() => Catalog.OpenAsync(source, cancellationToken));
+
+        Assert.That(error!.CancellationToken, Is.EqualTo(cancellationToken));
+    }
+
+    [Test]
+    public async Task Open_Embedded_ReturnsSnapshotAndReportsMissingResource()
+    {
+        var catalog = await Catalog.OpenAsync(CatalogSource.FromEmbeddedResource(GetType().Assembly, "catalog-1.0.json"));
         Assert.That(catalog.Artifacts, Has.Count.EqualTo(1));
 
         var error = Assert.ThrowsAsync<CatalogReadException>(async () =>
-            await reader.ReadAsync(CatalogSource.FromEmbeddedResource(GetType().Assembly, "missing.json")));
+            await Catalog.OpenAsync(CatalogSource.FromEmbeddedResource(GetType().Assembly, "missing.json")));
         Assert.That(error!.Inspection.DiagnosticCode, Is.EqualTo(CatalogDiagnosticCode.ResourceNotFound));
     }
 }

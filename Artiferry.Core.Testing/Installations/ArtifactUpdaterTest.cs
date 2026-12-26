@@ -14,7 +14,7 @@ public class ArtifactUpdaterTest
         var destination = Path.Combine(root.Path, "installed");
         var current = await new ArtifactInstaller(new ArtifactFetcher(catalog.GetArtifact("sales-schema", "1.0").GetSource()))
             .InstallAsync(destination);
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(current);
         var updater = new ArtifactUpdater(catalog, inventory, source =>
         {
@@ -43,6 +43,48 @@ public class ArtifactUpdaterTest
     }
 
     [Test]
+    public async Task FluentUpdate_MultipleInstalls_RequiresDestinationAndAppliesExactTarget()
+    {
+        using var root = new TestDirectory();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path,
+            ("1.0", ZipTestData.Create(("old.txt", "old"))),
+            ("1.1", ZipTestData.Create(("stable.txt", "stable"))),
+            ("2.0-rc.1", ZipTestData.Create(("candidate.txt", "candidate"))));
+        var inventory = await Inventory.OpenAsync(Path.Combine(root.Path, "inventory.json"));
+        var firstDirectory = Path.Combine(root.Path, "first");
+        var secondDirectory = Path.Combine(root.Path, "second");
+        var request = catalog.Artifact("sales-schema", "1.0");
+        var first = await request.InstallAsync(firstDirectory, inventory);
+        var second = await request.InstallAsync(secondDirectory, inventory);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => inventory.Artifact("sales-schema").PlanAsync(catalog));
+        Assert.ThrowsAsync<InvalidOperationException>(() => inventory.Artifact("sales-schema").UpdateAsync(catalog));
+        Assert.ThrowsAsync<KeyNotFoundException>(() => inventory.Artifact("sales-schema", "1.1")
+            .UpdateAsync(catalog, destinationDirectory: firstDirectory));
+        Assert.ThrowsAsync<KeyNotFoundException>(() => inventory.Artifact("sales-schema")
+            .UpdateAsync(catalog, targetVersion: "9.0", destinationDirectory: firstDirectory));
+        Assert.That(await inventory.ListAsync(), Is.EquivalentTo(new[] { first, second }));
+
+        var artifact = inventory.Artifact("sales-schema", "1.0");
+        var destination = firstDirectory + Path.DirectorySeparatorChar;
+        var plan = await artifact.PlanAsync(catalog, targetVersion: "2.0-rc.1", destinationDirectory: destination);
+
+        Assert.That(plan.Current, Is.EqualTo(first));
+        Assert.That(plan.Target?.Version, Is.EqualTo("2.0-rc.1"));
+        Assert.That(await inventory.ListAsync(), Is.EquivalentTo(new[] { first, second }));
+        Assert.That(File.Exists(Path.Combine(firstDirectory, "old.txt")), Is.True);
+        Assert.That(File.Exists(Path.Combine(firstDirectory, "candidate.txt")), Is.False);
+
+        var updated = await artifact.UpdateAsync(catalog, targetVersion: "2.0-rc.1", destinationDirectory: destination);
+
+        Assert.That(updated, Is.EqualTo(first with { Version = "2.0-rc.1" }));
+        Assert.That(await inventory.ListAsync(), Is.EquivalentTo(new[] { updated, second }));
+        Assert.That(File.Exists(Path.Combine(firstDirectory, "candidate.txt")), Is.True);
+        Assert.That(File.Exists(Path.Combine(firstDirectory, "old.txt")), Is.False);
+        Assert.That(File.Exists(Path.Combine(secondDirectory, "old.txt")), Is.True);
+    }
+
+    [Test]
     public async Task Update_FailedInstallPreservesReceipt()
     {
         using var root = new TestDirectory();
@@ -50,7 +92,7 @@ public class ArtifactUpdaterTest
         var destination = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         await File.WriteAllTextAsync(Path.Combine(destination, "old.txt"), "old");
         var current = new InstallationReceipt("sales-schema", "1.0", "offline", destination);
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(current);
         var updater = new ArtifactUpdater(catalog, inventory);
 
@@ -71,7 +113,7 @@ public class ArtifactUpdaterTest
             ("3.0-rc.1", ZipTestData.Create(("candidate.txt", "candidate"))));
         var destination = Path.Combine(root.Path, "installed");
         var receipt = new InstallationReceipt(artifact, "2.0", "offline", destination);
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(receipt);
         var updater = new ArtifactUpdater(catalog, inventory);
 
@@ -90,14 +132,14 @@ public class ArtifactUpdaterTest
         var destination = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         var current = new InstallationReceipt("sales-schema", "1.0", "offline", destination);
         var path = Path.Combine(root.Path, "inventory.json");
-        var inventory = new InstallationInventory(path);
+        var inventory = new Inventory(path);
         await inventory.RecordAsync(current);
         var updater = new ArtifactUpdater(catalog, inventory);
         var plan = await updater.PlanAsync(destination);
 
-        InstallationInventoryUpdateException? failure;
+        InventoryUpdateException? failure;
         using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            failure = Assert.ThrowsAsync<InstallationInventoryUpdateException>(async () => await updater.ApplyAsync(plan));
+            failure = Assert.ThrowsAsync<InventoryUpdateException>(async () => await updater.ApplyAsync(plan));
 
         Assert.That(failure!.Receipt.Version, Is.EqualTo("1.1"));
         Assert.That(await inventory.FindAsync(destination), Is.EqualTo(current));

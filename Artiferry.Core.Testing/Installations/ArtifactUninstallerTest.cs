@@ -14,7 +14,7 @@ public class ArtifactUninstallerTest
             File.WriteAllText(Path.Combine(directory, "artifact.txt"), "payload");
         }
 
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var receipt = new InstallationReceipt("example", "1.0", "local", directory);
         await inventory.RecordAsync(receipt);
         var uninstaller = new ArtifactUninstaller(inventory);
@@ -32,7 +32,7 @@ public class ArtifactUninstallerTest
         var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         var marker = Path.Combine(directory, "new.txt");
         await File.WriteAllTextAsync(marker, "replacement");
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var receipt = new InstallationReceipt("example", "1.0", "local", directory);
         var replacement = receipt with { Version = "2.0" };
         await inventory.RecordAsync(replacement);
@@ -48,7 +48,7 @@ public class ArtifactUninstallerTest
         using var root = new TestDirectory();
         var directory = Path.Combine(root.Path, "installed");
         await File.WriteAllTextAsync(directory, "unexpected file");
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var receipt = new InstallationReceipt("example", "1.0", "local", directory);
         await inventory.RecordAsync(receipt);
 
@@ -65,7 +65,7 @@ public class ArtifactUninstallerTest
         var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         var marker = Path.Combine(directory, "locked.txt");
         await File.WriteAllTextAsync(marker, "locked");
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var receipt = new InstallationReceipt("example", "1.0", "local", directory);
         await inventory.RecordAsync(receipt);
 
@@ -79,7 +79,7 @@ public class ArtifactUninstallerTest
     public async Task UninstallMany_RemovesOnlySelectedReceipts()
     {
         using var root = new TestDirectory();
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var older = Receipt(root.Path, "older", "1.0");
         var active = Receipt(root.Path, "active", "2.0");
         var unselected = Receipt(root.Path, "unselected", "3.0");
@@ -103,7 +103,7 @@ public class ArtifactUninstallerTest
     public async Task UninstallMany_UsesCallerOrderAndStopsAtFirstFailure(string scenario)
     {
         using var root = new TestDirectory();
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         var first = Receipt(root.Path, "z-older", "1.0");
         var failing = Receipt(root.Path, "m-middle", "2.0");
         var last = Receipt(root.Path, "a-active", "3.0");
@@ -150,6 +150,65 @@ public class ArtifactUninstallerTest
             requestedLast = true;
             yield return last;
         }
+    }
+
+    [Test]
+    public async Task FluentUninstall_ById_RemovesSingleInstallationAndReceipt()
+    {
+        using var root = new TestDirectory();
+        var inventory = await Inventory.OpenAsync(Path.Combine(root.Path, "inventory.json"));
+        var receipt = Receipt(root.Path, "installed", "1.0");
+        Directory.CreateDirectory(receipt.Directory);
+        await inventory.RecordAsync(receipt);
+
+        Assert.That(await inventory.Artifact("example").UninstallAsync(), Is.True);
+        Assert.That(Directory.Exists(receipt.Directory), Is.False);
+        Assert.That(await inventory.ListAsync(), Is.Empty);
+        Assert.That(await inventory.Artifact("example").UninstallAsync(), Is.False);
+    }
+
+    [Test]
+    public async Task FluentUninstall_ByVersion_RemovesOnlyExactMatch()
+    {
+        using var root = new TestDirectory();
+        var inventory = await Inventory.OpenAsync(Path.Combine(root.Path, "inventory.json"));
+        var older = Receipt(root.Path, "older", "1.0");
+        var newer = Receipt(root.Path, "newer", "2.0");
+        Directory.CreateDirectory(older.Directory);
+        Directory.CreateDirectory(newer.Directory);
+        await inventory.RecordAsync(older);
+        await inventory.RecordAsync(newer);
+
+        Assert.That(await inventory.Artifact("example", "1.0").UninstallAsync(newer.Directory), Is.False);
+        Assert.That(await inventory.Artifact("other", "2.0").UninstallAsync(newer.Directory), Is.False);
+        Assert.That(await inventory.Artifact("example", "1.0").UninstallAsync(), Is.True);
+        Assert.That(Directory.Exists(older.Directory), Is.False);
+        Assert.That(Directory.Exists(newer.Directory), Is.True);
+        Assert.That(await inventory.ListAsync(), Is.EqualTo(new[] { newer }));
+    }
+
+    [Test]
+    public async Task FluentUninstall_MultipleMatchesRequireDestination()
+    {
+        using var root = new TestDirectory();
+        var inventory = await Inventory.OpenAsync(Path.Combine(root.Path, "inventory.json"));
+        var first = Receipt(root.Path, "first", "1.0");
+        var second = Receipt(root.Path, "second", "1.0");
+        Directory.CreateDirectory(first.Directory);
+        Directory.CreateDirectory(second.Directory);
+        await inventory.RecordAsync(first);
+        await inventory.RecordAsync(second);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => inventory.Artifact("example").UninstallAsync());
+        Assert.ThrowsAsync<InvalidOperationException>(() => inventory.Artifact("example", "1.0").UninstallAsync());
+        Assert.That(await inventory.ListAsync(), Is.EquivalentTo(new[] { first, second }));
+        Assert.That(Directory.Exists(first.Directory), Is.True);
+        Assert.That(Directory.Exists(second.Directory), Is.True);
+
+        Assert.That(await inventory.Artifact("example", "1.0").UninstallAsync(first.Directory + Path.DirectorySeparatorChar), Is.True);
+        Assert.That(Directory.Exists(first.Directory), Is.False);
+        Assert.That(Directory.Exists(second.Directory), Is.True);
+        Assert.That(await inventory.ListAsync(), Is.EqualTo(new[] { second }));
     }
 
     private static InstallationReceipt Receipt(string root, string directory, string version)

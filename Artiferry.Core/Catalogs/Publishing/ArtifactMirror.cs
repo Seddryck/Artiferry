@@ -5,8 +5,6 @@ namespace Artiferry.Core;
 
 public sealed class ArtifactMirror
 {
-    private const string ArchiveDirectory = "archives";
-    private const string CatalogFileName = "catalog.json";
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -22,8 +20,13 @@ public sealed class ArtifactMirror
         this.createFetcher = createFetcher ?? throw new ArgumentNullException(nameof(createFetcher));
     }
 
-    public async Task<MirrorResult> CreateAsync(
+    public Task<MirrorResult> CreateAsync(
         MirrorTarget target, IReadOnlyList<MirrorSelection> selections, CancellationToken cancellationToken = default)
+        => CreateAsync(target, selections, resolveSource: null, cancellationToken);
+
+    internal async Task<MirrorResult> CreateAsync(
+        MirrorTarget target, IReadOnlyList<MirrorSelection> selections, Func<ArtifactEntry, ArtifactSource>? resolveSource,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(selections);
@@ -33,12 +36,26 @@ public sealed class ArtifactMirror
         if (Directory.Exists(target.Directory) || File.Exists(target.Directory))
             throw new IOException("The mirror destination already exists.");
 
-        var entries = selections.Select(selection =>
+        var entries = new List<(ArtifactEntry Entry, ArtifactSource Source)>(selections.Count);
+        var sourceFailures = new List<Exception>();
+        foreach (var selection in selections)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(selection);
             var entry = catalog.GetArtifact(selection.Artifact, selection.Version);
-            return (Entry: entry, Source: entry.GetSource());
-        }).ToArray();
+            try
+            {
+                entries.Add((entry, resolveSource?.Invoke(entry) ?? entry.GetSource()));
+            }
+            catch (Exception exception) when (resolveSource is not null && exception is (KeyNotFoundException or InvalidOperationException))
+            {
+                sourceFailures.Add(new InvalidOperationException(
+                    $"Cannot resolve the mirror source for '{entry.Artifact}' version '{entry.Version}'. {exception.Message}", exception));
+            }
+        }
+
+        if (sourceFailures.Count > 0)
+            throw new AggregateException("The mirror source could not be resolved for every selected entry.", sourceFailures);
 
         var document = WriteCatalog(target, entries.Select(selection => selection.Entry));
         _ = CatalogDocument.Parse(document, target.Directory);
@@ -51,17 +68,17 @@ public sealed class ArtifactMirror
             if (!ReferenceEquals(fetcher.Source, source))
                 throw new InvalidOperationException("The fetcher must use the source selected for the mirror.");
 
-            var archive = Path.Combine(stage.StagingPath, ArchiveDirectory, entry.Artifact, entry.Version + ".zip");
+            var archive = Path.Combine(stage.StagingPath, MirrorTarget.ArchiveDirectory, entry.Artifact, entry.Version + ".zip");
             Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
             await using var zip = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
             await using var file = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
             await zip.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
         }
 
-        await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, CatalogFileName), document, cancellationToken).ConfigureAwait(false);
+        await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, target.CatalogFileName), document, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         stage.Promote(replaceExisting: false);
-        return new(Path.Combine(target.Directory, CatalogFileName));
+        return new(Path.Combine(target.Directory, target.CatalogFileName));
     }
 
     private static byte[] WriteCatalog(MirrorTarget target, IEnumerable<ArtifactEntry> entries)
@@ -76,7 +93,7 @@ public sealed class ArtifactMirror
                 mirror = new
                 {
                     type = https is null ? "file-zip" : "https-zip",
-                    @base = https is null ? "./" + ArchiveDirectory : new Uri(https, ArchiveDirectory + "/").AbsoluteUri,
+                    @base = https is null ? "./" + MirrorTarget.ArchiveDirectory : new Uri(https, MirrorTarget.ArchiveDirectory + "/").AbsoluteUri,
                     template = "{id}/{version}.zip",
                 },
             },

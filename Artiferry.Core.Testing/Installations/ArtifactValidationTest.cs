@@ -131,7 +131,7 @@ public class ArtifactValidationTest
         var destination = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         await File.WriteAllTextAsync(Path.Combine(destination, "old.txt"), "old");
         var receipt = new InstallationReceipt("sales-schema", "1.0", "offline", destination);
-        var inventory = new InstallationInventory(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory(Path.Combine(root.Path, "inventory.json"));
         await inventory.RecordAsync(receipt);
         using var cts = new CancellationTokenSource();
         var laterRan = false;

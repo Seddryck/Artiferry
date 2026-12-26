@@ -11,15 +11,15 @@ public class InstallationMetadataTest
         using var root = new TestDirectory();
         var path = Path.Combine(root.Path, "inventory.json");
         var legacy = new InstallationReceipt("legacy", "1.0", "local", Path.Combine(root.Path, "legacy"));
-        await new InstallationInventory(path).RecordAsync(legacy);
-        var inventory = new InstallationInventory<HostMetadata>(path);
+        await new Inventory(path).RecordAsync(legacy);
+        var inventory = await Inventory<HostMetadata>.OpenAsync(path);
         var fetcher = await ZipTestData.CreateFetcherAsync(Path.Combine(root.Path, "archive.zip"), ZipTestData.Create(("a.txt", "payload")));
         var installer = new ArtifactInstaller(fetcher, inventory);
         var destination = Path.Combine(root.Path, "installed");
         var metadata = new HostMetadata(Active: true);
 
         var receipt = await installer.InstallAsync(destination, metadata: metadata);
-        var reopened = new InstallationInventory<HostMetadata>(path);
+        Inventory<HostMetadata> reopened = await Inventory.OpenAsync<HostMetadata>(path);
 
         Assert.That(receipt.Metadata, Is.EqualTo(metadata));
         Assert.That(await reopened.FindAsync(destination), Is.EqualTo(receipt));
@@ -44,8 +44,8 @@ public class InstallationMetadataTest
     {
         using var root = new TestDirectory();
         var path = Path.Combine(root.Path, "inventory.json");
-        var typed = new InstallationInventory<HostMetadata>(path);
-        var untyped = new InstallationInventory(path);
+        var typed = new Inventory<HostMetadata>(path);
+        var untyped = new Inventory(path);
         var tracked = new InstallationReceipt("example", "1.0", "local", Path.Combine(root.Path, "tracked"))
         {
             Metadata = new HostMetadata(true),
@@ -71,7 +71,7 @@ public class InstallationMetadataTest
         using var root = new TestDirectory();
         using var cancellation = new CancellationTokenSource();
         var path = Path.Combine(root.Path, "inventory.json");
-        var inventory = new InstallationInventory<HostMetadata>(path);
+        var inventory = await Inventory<HostMetadata>.OpenAsync(path);
         var fetcher = await ZipTestData.CreateFetcherAsync(Path.Combine(root.Path, "archive.zip"), ZipTestData.Create(("a.txt", "payload")));
         var destination = Path.Combine(root.Path, "installed");
         var original = new InstallationReceipt(fetcher.Source.Artifact, "0.9", "local", destination)
@@ -110,7 +110,7 @@ public class InstallationMetadataTest
         using var cancellation = new CancellationTokenSource();
         var path = Path.Combine(root.Path, "inventory.json");
         var destination = Path.Combine(root.Path, "installed");
-        var inventory = new InstallationInventory<CommitMetadata>(path);
+        var inventory = new Inventory<CommitMetadata>(path);
         var fetcher = await ZipTestData.CreateFetcherAsync(Path.Combine(root.Path, "archive.zip"), ZipTestData.Create(("a.txt", "payload")));
         var metadata = new CommitMetadata { OnSerialize = () =>
         {
@@ -130,7 +130,7 @@ public class InstallationMetadataTest
     {
         using var root = new TestDirectory();
         var path = Path.Combine(root.Path, "inventory.json");
-        var inventory = new InstallationInventory<HostMetadata>(path);
+        var inventory = new Inventory<HostMetadata>(path);
         var destination = Path.Combine(root.Path, "installed");
         var previous = new InstallationReceipt("old", "1.0", "local", destination);
         await inventory.RecordAsync(previous);
@@ -138,10 +138,10 @@ public class InstallationMetadataTest
         var metadata = new HostMetadata(true);
         var installer = new ArtifactInstaller(fetcher, inventory);
 
-        InstallationInventoryUpdateException? error;
+        InventoryUpdateException? error;
         using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            error = Assert.ThrowsAsync<InstallationInventoryUpdateException>(async () =>
+            error = Assert.ThrowsAsync<InventoryUpdateException>(async () =>
                 await installer.InstallAsync(destination, metadata));
         }
 
@@ -157,7 +157,7 @@ public class InstallationMetadataTest
     {
         using var root = new TestDirectory();
         var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.1", ZipTestData.Create(("next.txt", "next"))));
-        var inventory = new InstallationInventory<HostMetadata>(Path.Combine(root.Path, "inventory.json"));
+        var inventory = new Inventory<HostMetadata>(Path.Combine(root.Path, "inventory.json"));
         var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
         await inventory.RecordAsync(new("sales-schema", "1.0", "offline", directory) { Metadata = new HostMetadata() });
         var updater = new ArtifactUpdater(catalog, inventory);
@@ -168,7 +168,7 @@ public class InstallationMetadataTest
 
         Assert.That(receipt.Metadata, Is.EqualTo(new HostMetadata(true)));
         Assert.That(await inventory.FindAsync(directory), Is.EqualTo(receipt));
-        Assert.That(await new ArtifactUninstaller(new InstallationInventory(Path.Combine(root.Path, "inventory.json")))
+        Assert.That(await new ArtifactUninstaller(new Inventory(Path.Combine(root.Path, "inventory.json")))
             .UninstallAsync(receipt), Is.True);
         Assert.That(Directory.Exists(directory), Is.False);
     }

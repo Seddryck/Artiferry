@@ -1,6 +1,6 @@
 namespace Artiferry.Core.Testing;
 
-public class InstallationInventoryTest
+public class InventoryTest
 {
     [Test]
     public async Task Inventory_PersistsReplacesAndRemovesByDirectory()
@@ -11,7 +11,8 @@ public class InstallationInventoryTest
         var other = Path.Combine(root.Path, "second");
         await File.WriteAllTextAsync(Path.Combine(location, "installed.txt"), "payload");
         var initial = new InstallationReceipt("sales-schema", "1.0", "offline", location);
-        var inventory = new InstallationInventory(path);
+        var inventory = await Inventory.OpenAsync(path);
+        Assert.That(File.Exists(path), Is.False);
         Assert.That(await inventory.ListAsync(), Is.Empty);
         Assert.That(await inventory.FindAsync(location), Is.Null);
         Assert.That(await inventory.RemoveAsync(location), Is.False);
@@ -19,7 +20,7 @@ public class InstallationInventoryTest
         await inventory.RecordAsync(initial);
         await inventory.RecordAsync(initial with { Directory = other });
         await inventory.RecordAsync(initial with { Version = "1.1", Source = "releases" });
-        var reopened = new InstallationInventory(path);
+        var reopened = await Inventory.OpenAsync(path);
 
         Assert.That(await reopened.ListAsync(), Has.Count.EqualTo(2));
         Assert.That((await reopened.FindAsync(location + Path.DirectorySeparatorChar))!.Version, Is.EqualTo("1.1"));
@@ -34,10 +35,11 @@ public class InstallationInventoryTest
     {
         using var root = new TestDirectory();
         var path = Path.Combine(root.Path, "installations.json");
-        var inventory = new InstallationInventory(path);
+        var inventory = new Inventory(path);
         var receipt = new InstallationReceipt("sales-schema", "1.0", "offline", Path.Combine(root.Path, "installed"));
 
         await File.WriteAllTextAsync(path, "[{\"artifact\":\"sales-schema\"}]");
+        Assert.ThrowsAsync<InvalidDataException>(() => Inventory.OpenAsync(path));
         Assert.ThrowsAsync<InvalidDataException>(async () => await inventory.RecordAsync(receipt));
         Assert.That(await File.ReadAllTextAsync(path), Is.EqualTo("[{\"artifact\":\"sales-schema\"}]"));
 
@@ -60,8 +62,8 @@ public class InstallationInventoryTest
     {
         using var root = new TestDirectory();
         var path = Path.Combine(root.Path, "installations.json");
-        var first = new InstallationInventory(path);
-        var second = new InstallationInventory(path);
+        var first = new Inventory(path);
+        var second = new Inventory(path);
         var receipt = new InstallationReceipt("sales-schema", "1.0", "offline", Path.Combine(root.Path, "first"));
 
         await Task.WhenAll(first.RecordAsync(receipt), second.RecordAsync(receipt with { Directory = Path.Combine(root.Path, "second") }));

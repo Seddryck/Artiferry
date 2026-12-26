@@ -61,7 +61,7 @@ BenchmarkDotNet.Artifacts/
 project.lock.json
 project.fragment.lock.json
 # Commit packages.lock.json when locked restores are used.
-artifacts/
+/artifacts/
 
 # StyleCop
 StyleCopReport.xml

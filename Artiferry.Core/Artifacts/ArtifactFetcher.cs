@@ -9,6 +9,8 @@ namespace Artiferry.Core;
 
 public sealed class ArtifactFetcher
 {
+    private static readonly HttpClient SharedHttpClient = new();
+    private static readonly OciRegistryClient SharedOciClient = new();
     private readonly Func<CancellationToken, Task<Stream>> openSource;
     private readonly byte[] expectedDigest;
     private readonly List<OciManifestValidation> ociManifestValidations = [];
@@ -56,6 +58,15 @@ public sealed class ArtifactFetcher
 
     public ArtifactSource Source { get; }
 
+    internal static ArtifactFetcher CreateDefault(ArtifactSource source)
+        => source.Kind switch
+        {
+            ArtifactSourceKind.FileZip => new(source),
+            ArtifactSourceKind.HttpsZip => new(source, SharedHttpClient),
+            ArtifactSourceKind.Oci => new(source, SharedOciClient),
+            _ => throw new ArgumentException("The artifact source kind is unsupported.", nameof(source)),
+        };
+
     /// <summary>Adds a custom validation to run on the verified OCI manifest before requesting its archive blob.</summary>
     public ArtifactFetcher AddOciManifestValidation(OciManifestValidation validation)
     {
@@ -70,13 +81,16 @@ public sealed class ArtifactFetcher
 
     /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
     public ArtifactFetcher AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
+        => AddOciManifestValidation(CreateManifestValidation(predicate, code, message));
+
+    internal static OciManifestValidation CreateManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
     {
         ArgumentNullException.ThrowIfNull(predicate);
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-        return AddOciManifestValidation((manifest, _) => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(
-            predicate(manifest) ? [] : [new ArtifactViolation(code, message)]));
+        return (manifest, _) => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(
+            predicate(manifest) ? [] : [new ArtifactViolation(code, message)]);
     }
 
     public async Task<Stream> FetchAsync(CancellationToken cancellationToken = default)

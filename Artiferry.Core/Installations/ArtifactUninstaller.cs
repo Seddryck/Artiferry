@@ -1,9 +1,9 @@
 namespace Artiferry.Core;
 
 /// <summary>Removes the installation identified by a current inventory receipt.</summary>
-public sealed class ArtifactUninstaller(InstallationInventory inventory)
+public sealed class ArtifactUninstaller(Inventory inventory)
 {
-    private readonly InstallationInventory inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
+    private readonly Inventory inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
 
     /// <summary>Returns true after removing the receipt, including when its directory was already missing.</summary>
     /// <returns>False if the directory has no inventory receipt.</returns>
@@ -23,17 +23,7 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
         if (!current.MatchesInstallation(receipt with { Directory = directory }))
             throw new InvalidOperationException("The uninstall receipt is stale. Read the current receipt before uninstalling.");
 
-        directory = current.Directory;
-        if (Path.GetDirectoryName(directory) is null)
-            throw new IOException("An installation directory cannot be a filesystem root.");
-        inventory.EnsureOutsideInstallation(directory);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (DirectoryIsPresent(directory))
-            Directory.Delete(directory, recursive: true);
-
-        // Finish recording the removal after deleting the files.
-        return await inventory.RemoveUnderLockAsync(directory, CancellationToken.None).ConfigureAwait(false);
+        return await UninstallUnderLockAsync(current.Directory, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Uninstalls the selected receipts in the supplied order, stopping at the first unsuccessful removal.</summary>
@@ -60,6 +50,18 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
         await CleanSnapshotAsync(receipts, UninstallAsync, cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task<bool> UninstallSelectedAsync(
+        string id, string? version, string? destinationDirectory, CancellationToken cancellationToken)
+    {
+        if (destinationDirectory is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+
+        await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+        var current = await inventory.FindArtifactAsync(id, version, destinationDirectory, cancellationToken).ConfigureAwait(false);
+        return current is not null
+            && await UninstallUnderLockAsync(current.Directory, cancellationToken).ConfigureAwait(false);
+    }
+
     internal static async Task CleanSnapshotAsync(IReadOnlyList<InstallationReceipt> receipts,
         Func<InstallationReceipt, CancellationToken, Task<bool>> uninstall, CancellationToken cancellationToken)
     {
@@ -68,6 +70,20 @@ public sealed class ArtifactUninstaller(InstallationInventory inventory)
             cancellationToken.ThrowIfCancellationRequested();
             await uninstall(receipt, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task<bool> UninstallUnderLockAsync(string directory, CancellationToken cancellationToken)
+    {
+        if (Path.GetDirectoryName(directory) is null)
+            throw new IOException("An installation directory cannot be a filesystem root.");
+        inventory.EnsureOutsideInstallation(directory);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (DirectoryIsPresent(directory))
+            Directory.Delete(directory, recursive: true);
+
+        // Finish recording the removal after deleting the files.
+        return await inventory.RemoveUnderLockAsync(directory, CancellationToken.None).ConfigureAwait(false);
     }
 
     private static bool DirectoryIsPresent(string directory)

@@ -5,14 +5,14 @@ namespace Artiferry.Core;
 public sealed class ArtifactInstaller
 {
     private readonly ArtifactFetcher fetcher;
-    private readonly InstallationInventory? inventory;
+    private readonly Inventory? inventory;
     private readonly List<ArtifactValidation> validations = [];
 
     public ArtifactInstaller(ArtifactFetcher fetcher)
         => this.fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
 
     /// <summary>Creates an installer that records each successful install in the inventory.</summary>
-    public ArtifactInstaller(ArtifactFetcher fetcher, InstallationInventory inventory)
+    public ArtifactInstaller(ArtifactFetcher fetcher, Inventory inventory)
         : this(fetcher)
     {
         this.inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
@@ -70,7 +70,7 @@ public sealed class ArtifactInstaller
                 var entries = ZipArchiveLayout.ReadEntries(archive, cancellationToken);
                 await RunValidationsAsync(entries, callbacks, cancellationToken).ConfigureAwait(false);
                 stage = new StagedDirectory(destination);
-                await ExtractAsync(entries, stage.StagingPath, cancellationToken).ConfigureAwait(false);
+                await ZipArchiveExtraction.ExtractAsync(entries, stage.StagingPath, cancellationToken).ConfigureAwait(false);
             }
 
             await using var lease = inventory is null
@@ -119,21 +119,5 @@ public sealed class ArtifactInstaller
         token.ThrowIfCancellationRequested();
         if (violations.Count > 0)
             throw new ArtifactValidationException(violations);
-    }
-
-    private static async Task ExtractAsync(List<ArchiveEntry> entries, string directory, CancellationToken token)
-    {
-        foreach (var entry in entries)
-        {
-            token.ThrowIfCancellationRequested();
-            var target = Path.Combine(directory, entry.Name.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(entry.IsDirectory ? target : Path.GetDirectoryName(target)!);
-            if (entry.IsDirectory)
-                continue;
-
-            using var content = new ArchiveEntryReadStream(entry.Entry, entry.Name);
-            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            await content.CopyToAsync(output, token).ConfigureAwait(false);
-        }
     }
 }
