@@ -6,7 +6,7 @@ public sealed class ArtifactUpdater
     private readonly Inventory inventory;
     private readonly ArtifactHostContext? hostContext;
     private readonly Func<ArtifactSource, ArtifactFetcher> createFetcher;
-    private readonly List<ArtifactValidation> validations = [];
+    private readonly FileValidations validations = new();
 
     public ArtifactUpdater(Catalog catalog, Inventory inventory)
         : this(catalog, inventory, ArtifactFetcher.CreateDefault)
@@ -34,9 +34,7 @@ public sealed class ArtifactUpdater
 
     public ArtifactUpdater AddValidation(ArtifactValidation validation)
     {
-        ArgumentNullException.ThrowIfNull(validation);
-        lock (validations)
-            validations.Add(validation);
+        validations.Add(validation);
         return this;
     }
 
@@ -57,12 +55,13 @@ public sealed class ArtifactUpdater
             return plan.Current;
 
         inventory.EnsureOutsideInstallation(plan.Current.Directory);
+        var callbacks = validations.Capture();
         await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
         var actual = await inventory.FindAsync(plan.Current.Directory, cancellationToken).ConfigureAwait(false);
         if (!plan.Current.MatchesInstallation(actual))
             throw new InvalidOperationException("The update plan is stale. Plan the update again.");
 
-        return await ApplyUnderLockAsync(plan, target, cancellationToken).ConfigureAwait(false);
+        return await ApplyUnderLockAsync(plan, target, callbacks, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<UpdatePlan> PlanSelectedAsync(
@@ -78,13 +77,14 @@ public sealed class ArtifactUpdater
         ArtifactSourceOptions.Configuration sourceOptions, CancellationToken cancellationToken)
     {
         ValidateSelection(targetVersion, destinationDirectory);
+        var callbacks = validations.Capture();
         await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
         var plan = await CreateSelectedPlanAsync(id, version, targetVersion, destinationDirectory, sourceOptions, cancellationToken).ConfigureAwait(false);
         if (plan.Target is not { } target)
             return plan.Current;
 
         inventory.EnsureOutsideInstallation(plan.Current.Directory);
-        return await ApplyUnderLockAsync(plan, target, cancellationToken).ConfigureAwait(false);
+        return await ApplyUnderLockAsync(plan, target, callbacks, cancellationToken).ConfigureAwait(false);
     }
 
     private static void ValidateSelection(string? targetVersion, string? destinationDirectory)
@@ -106,20 +106,15 @@ public sealed class ArtifactUpdater
     }
 
     private async Task<InstallationReceipt> ApplyUnderLockAsync(
-        UpdatePlan plan, ArtifactSource target, CancellationToken cancellationToken)
+        UpdatePlan plan, ArtifactSource target, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
     {
         var fetcher = plan.SourceOptions?.CreateFetcher(target) ?? createFetcher(target);
         if (!ReferenceEquals(fetcher.Source, target))
             throw new InvalidOperationException("The fetcher must use the source selected in the update plan.");
 
         var installer = new ArtifactInstaller(fetcher);
-        lock (validations)
-        {
-            foreach (var validation in validations)
-                installer.AddValidation(validation);
-        }
-        var receipt = await installer.InstallAsync(plan.Current.Directory, replaceExisting: true,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var receipt = await installer.InstallCoreAsync(plan.Current.Directory, null, replaceExisting: true,
+            callbacks, cancellationToken).ConfigureAwait(false);
         return await inventory.RecordCommittedUnderLockAsync(receipt).ConfigureAwait(false);
     }
 

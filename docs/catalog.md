@@ -97,6 +97,14 @@ var receipt = await request.InstallAsync(destinationDirectory, inventory);
 Call `request.ValidateAsync()` to run the archive checks and callbacks
 without installing.
 
+File and OCI manifest checks run in registration order using the callbacks
+captured for the operation. Cancelling the caller's token stops validation
+and discards any findings. If a callback throws while that token is still
+active, even if its own timeout throws `OperationCanceledException`, Artiferry
+records a `validation-error` and continues. Corrupt ZIP entries still raise
+`ArtifactArchiveException` immediately. A failed or cancelled check preserves
+the existing installation and receipt.
+
 ## Uninstalling an artifact
 
 Select an installed artifact through the inventory. An optional version

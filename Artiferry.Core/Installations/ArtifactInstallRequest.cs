@@ -9,7 +9,7 @@ public sealed class ArtifactInstallRequest
     private readonly string? version;
     private readonly ArtifactHostContext? hostContext;
     private readonly ArtifactSourceOptions sourceOptions = new();
-    private readonly List<ArtifactValidation> validations = [];
+    private readonly FileValidations validations = new();
 
     internal ArtifactInstallRequest(Catalog catalog, string id, string? version, ArtifactHostContext? hostContext)
     {
@@ -47,9 +47,7 @@ public sealed class ArtifactInstallRequest
     /// <summary>Adds a callback that checks the package files before installation or during validation.</summary>
     public ArtifactInstallRequest AddValidation(ArtifactValidation validation)
     {
-        ArgumentNullException.ThrowIfNull(validation);
-        lock (validations)
-            validations.Add(validation);
+        validations.Add(validation);
         return this;
     }
 
@@ -79,14 +77,7 @@ public sealed class ArtifactInstallRequest
         var entry = ResolveEntry(cancellationToken);
         var configuration = sourceOptions.Capture();
         var fetcher = configuration.CreateFetcher(configuration.Resolve(entry));
-        var installer = inventory is null ? new ArtifactInstaller(fetcher) : new ArtifactInstaller(fetcher, inventory);
-        lock (validations)
-        {
-            foreach (var validation in validations)
-                installer.AddValidation(validation);
-        }
-
-        return installer;
+        return new ArtifactInstaller(fetcher, inventory, validations);
     }
 
     private ArtifactEntry ResolveEntry(CancellationToken cancellationToken)

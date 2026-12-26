@@ -206,6 +206,124 @@ public class OciManifestValidationTest
             => applyPlan ? new ArtifactUpdater(catalog, inventory).ApplyAsync(plan) : request.UpdateAsync(catalog);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Checks_CollectFailuresInOrderAndDeferNewRegistrations(bool onManifest)
+    {
+        using var scenario = new ValidationScenario(onManifest);
+        var first = new ArtifactViolation("first", "First", "item.txt");
+        var last = new ArtifactViolation("last", "Last");
+        scenario.Add(_ =>
+        {
+            scenario.Add(_ => Findings(new ArtifactViolation("next", "Next execution")));
+            return Findings(first);
+        });
+        scenario.Add(_ => throw new OperationCanceledException("Local cancellation"));
+        scenario.Add(_ => ValueTask.FromException<IReadOnlyList<ArtifactViolation>>(new TaskCanceledException("Local timeout")));
+        scenario.Add(_ => throw new InvalidOperationException("Synchronous error"));
+        scenario.Add(async _ =>
+        {
+            await Task.Yield();
+            throw new InvalidDataException("Asynchronous error");
+        });
+        scenario.Add(_ => Findings(last));
+
+        var errors = Assert.ThrowsAsync<ArtifactValidationException>(() => scenario.ValidateAsync())!.Violations;
+
+        Assert.That(errors.Select(error => error.Code), Is.EqualTo(new[]
+        {
+            "first", "validation-error", "validation-error", "validation-error", "validation-error", "last",
+        }));
+        Assert.That(errors[0], Is.EqualTo(first));
+        Assert.That(errors[1].Message, Does.Contain("Local cancellation"));
+        Assert.That(errors[2].Message, Does.Contain("Local timeout"));
+        Assert.That(errors[3].Message, Does.Contain("Synchronous error"));
+        Assert.That(errors[4].Message, Does.Contain("Asynchronous error"));
+        Assert.That(errors[5], Is.EqualTo(last));
+        var again = Assert.ThrowsAsync<ArtifactValidationException>(() => scenario.ValidateAsync())!.Violations;
+        Assert.That(again.Select(error => error.Code), Is.EqualTo(errors.Select(error => error.Code).Append("next")));
+        Assert.That(scenario.BlobRequests, Is.EqualTo(onManifest ? 0 : 2));
+    }
+
+    [Test]
+    public void Checks_CallerCancellationWinsOverFindings([Values] bool onManifest,
+        [Values("before", "between", "throw", "last")] string when)
+    {
+        using var scenario = new ValidationScenario(onManifest);
+        using var cancellation = new CancellationTokenSource();
+        var calls = 0;
+        scenario.Add(_ =>
+        {
+            calls++;
+            return Findings(new ArtifactViolation("earlier", "Earlier finding"));
+        });
+        scenario.Add(async token =>
+        {
+            calls++;
+            await Task.Yield();
+            cancellation.Cancel();
+            if (when == "throw")
+                token.ThrowIfCancellationRequested();
+
+            return [new ArtifactViolation("later", "Later finding")];
+        });
+        if (when != "last")
+        {
+            scenario.Add(_ =>
+            {
+                calls++;
+                return Findings();
+            });
+        }
+
+        if (when == "before")
+            cancellation.Cancel();
+
+        Assert.CatchAsync<OperationCanceledException>(() => scenario.ValidateAsync(cancellation.Token));
+        Assert.That(calls, Is.EqualTo(when == "before" ? 0 : 2));
+        Assert.That(scenario.BlobRequests, Is.EqualTo(onManifest || when == "before" ? 0 : 1));
+    }
+
+    private static ValueTask<IReadOnlyList<ArtifactViolation>> Findings(params ArtifactViolation[] findings)
+        => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(findings);
+
+    private sealed class ValidationScenario : IDisposable
+    {
+        private readonly bool onManifest;
+        private readonly List<string> requests = [];
+        private readonly HttpClient client;
+        private readonly ArtifactFetcher fetcher;
+        private readonly ArtifactInstaller installer;
+
+        internal ValidationScenario(bool onManifest)
+        {
+            this.onManifest = onManifest;
+            var archive = ZipTestData.Create(("item.txt", "payload"));
+            var digest = ArtifactFetcherTest.Digest(archive);
+            var manifest = CreateManifest(digest, archive.Length, ConnectorType, 2);
+            var pin = ArtifactFetcherTest.Digest(manifest);
+            client = CreateRegistry(manifest, pin, archive, digest, requests);
+            var source = new ArtifactSource("oci", ArtifactSourceKind.Oci, "test", "1.0", digest,
+                "registry.example/artifacts/test", pin);
+            fetcher = new ArtifactFetcher(source, new OciRegistryClient(client));
+            installer = new ArtifactInstaller(fetcher);
+        }
+
+        internal int BlobRequests => requests.Count(path => path.Contains("/blobs/", StringComparison.Ordinal));
+
+        public void Dispose() => client.Dispose();
+
+        internal void Add(Func<CancellationToken, ValueTask<IReadOnlyList<ArtifactViolation>>> check)
+        {
+            if (onManifest)
+                fetcher.AddOciManifestValidation((_, token) => check(token));
+            else
+                installer.AddValidation((_, token) => check(token));
+        }
+
+        internal Task ValidateAsync(CancellationToken token = default) => installer.ValidateAsync(token);
+    }
+
     private static byte[] CreateManifest(string archiveDigest, int length, string artifactType, int revision)
         => JsonSerializer.SerializeToUtf8Bytes(new
         {

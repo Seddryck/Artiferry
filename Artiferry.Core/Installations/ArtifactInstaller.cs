@@ -6,7 +6,7 @@ public sealed class ArtifactInstaller
 {
     private readonly ArtifactFetcher fetcher;
     private readonly Inventory? inventory;
-    private readonly List<ArtifactValidation> validations = [];
+    private readonly FileValidations validations = new();
 
     public ArtifactInstaller(ArtifactFetcher fetcher)
         => this.fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
@@ -18,18 +18,23 @@ public sealed class ArtifactInstaller
         this.inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
     }
 
+    internal ArtifactInstaller(ArtifactFetcher fetcher, Inventory? inventory, FileValidations validations)
+        : this(fetcher)
+    {
+        this.inventory = inventory;
+        this.validations = validations;
+    }
+
     public ArtifactInstaller AddValidation(ArtifactValidation validation)
     {
-        ArgumentNullException.ThrowIfNull(validation);
-        lock (validations)
-            validations.Add(validation);
+        validations.Add(validation);
         return this;
     }
 
     /// <summary>Fetches and checks the archive and throws if a validation reports any violations.</summary>
     public async Task ValidateAsync(CancellationToken cancellationToken = default)
     {
-        var callbacks = GetValidations();
+        var callbacks = validations.Capture();
         await using var zip = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
         using var archive = ZipArchiveLayout.Open(zip);
         var entries = ZipArchiveLayout.ReadEntries(archive, cancellationToken);
@@ -38,18 +43,18 @@ public sealed class ArtifactInstaller
 
     public Task<InstallationReceipt> InstallAsync(
         string destinationDirectory, bool replaceExisting = false, CancellationToken cancellationToken = default)
-        => InstallCoreAsync(destinationDirectory, null, replaceExisting, cancellationToken);
+        => InstallCoreAsync(destinationDirectory, null, replaceExisting, validations.Capture(), cancellationToken);
 
     /// <summary>Installs the artifact and attaches application metadata to its receipt.</summary>
     public Task<InstallationReceipt> InstallAsync(string destinationDirectory, IArtifactMetadata metadata,
         bool replaceExisting = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        return InstallCoreAsync(destinationDirectory, metadata, replaceExisting, cancellationToken);
+        return InstallCoreAsync(destinationDirectory, metadata, replaceExisting, validations.Capture(), cancellationToken);
     }
 
-    private async Task<InstallationReceipt> InstallCoreAsync(string destinationDirectory, IArtifactMetadata? metadata,
-        bool replaceExisting, CancellationToken cancellationToken)
+    internal async Task<InstallationReceipt> InstallCoreAsync(string destinationDirectory, IArtifactMetadata? metadata,
+        bool replaceExisting, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var destination = DirectoryPaths.Normalize(destinationDirectory);
@@ -60,7 +65,6 @@ public sealed class ArtifactInstaller
         if (File.Exists(destination) || (!replaceExisting && Directory.Exists(destination)))
             throw new IOException("The installation destination already exists.");
 
-        var callbacks = GetValidations();
         StagedDirectory? stage = null;
         try
         {
@@ -87,37 +91,14 @@ public sealed class ArtifactInstaller
         }
     }
 
-    private ArtifactValidation[] GetValidations()
-    {
-        lock (validations)
-            return validations.ToArray();
-    }
-
-    private static async Task RunValidationsAsync(List<ArchiveEntry> entries, ArtifactValidation[] callbacks, CancellationToken token)
+    private static Task RunValidationsAsync(List<ArchiveEntry> entries, ArtifactValidation[] callbacks, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (callbacks.Length == 0)
-            return;
+            return Task.CompletedTask;
 
         var files = Array.AsReadOnly(entries.Where(entry => !entry.IsDirectory)
             .Select(entry => new ArtifactFile(entry.Name, () => new ArchiveEntryReadStream(entry.Entry, entry.Name))).ToArray());
-        var violations = new List<ArtifactViolation>();
-        for (var index = 0; index < callbacks.Length; index++)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var findings = await callbacks[index](files, token).ConfigureAwait(false);
-                violations.AddRange(findings);
-            }
-            catch (Exception exception) when (exception is not (OperationCanceledException or ArtifactArchiveException { Code: ArtifactArchiveError.InvalidZip }))
-            {
-                violations.Add(new("validation-error", $"Validation {index + 1} failed: {exception.Message}"));
-            }
-        }
-
-        token.ThrowIfCancellationRequested();
-        if (violations.Count > 0)
-            throw new ArtifactValidationException(violations);
+        return ValidationRunner.RunAsync(callbacks, callback => callback(files, token), "Validation", token);
     }
 }

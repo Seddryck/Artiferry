@@ -163,7 +163,8 @@ public sealed class ArtifactFetcher
 
             using var json = JsonDocument.Parse(bytes);
             layer = FindLayer(json.RootElement, source.ArchiveDigest);
-            await ValidateOciManifestAsync(json.RootElement, callbacks, token).ConfigureAwait(false);
+            await ValidationRunner.RunAsync(callbacks, callback => callback(json.RootElement, token),
+                "OCI manifest validation", token).ConfigureAwait(false);
         }
         catch (JsonException exception)
         {
@@ -175,32 +176,6 @@ public sealed class ArtifactFetcher
         }
 
         return await repository.Blobs.FetchAsync(layer, token).ConfigureAwait(false);
-    }
-
-    private static async Task ValidateOciManifestAsync(
-        JsonElement manifest, OciManifestValidation[] callbacks, CancellationToken token)
-    {
-        if (callbacks.Length == 0)
-            return;
-
-        var violations = new List<ArtifactViolation>();
-        for (var index = 0; index < callbacks.Length; index++)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var findings = await callbacks[index](manifest, token).ConfigureAwait(false);
-                violations.AddRange(findings);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
-            {
-                violations.Add(new("validation-error", $"OCI manifest validation {index + 1} failed: {exception.Message}"));
-            }
-        }
-
-        token.ThrowIfCancellationRequested();
-        if (violations.Count > 0)
-            throw new ArtifactValidationException(violations);
     }
 
     private static Descriptor FindLayer(JsonElement manifest, string archiveDigest)
