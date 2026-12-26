@@ -77,13 +77,13 @@ public sealed class ArtifactInstaller
                 await ZipArchiveExtraction.ExtractAsync(entries, stage.StagingPath, cancellationToken).ConfigureAwait(false);
             }
 
-            await using var lease = inventory is null
-                ? null : await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
+            await using var session = inventory is null
+                ? null : await inventory.BeginWriteAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             stage.Promote(replaceExisting);
             var source = fetcher.Source;
             var receipt = new InstallationReceipt(source.Artifact, source.Version, source.Name, destination) { Metadata = metadata };
-            return inventory is null ? receipt : await inventory.RecordCommittedUnderLockAsync(receipt).ConfigureAwait(false);
+            return session is null ? receipt : await session.RecordCommittedAsync(receipt).ConfigureAwait(false);
         }
         finally
         {

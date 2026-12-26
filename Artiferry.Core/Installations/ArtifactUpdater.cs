@@ -57,12 +57,12 @@ public sealed class ArtifactUpdater
 
         inventory.EnsureOutsideInstallation(plan.Current.Directory);
         var callbacks = validations.Capture();
-        await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        var actual = await inventory.FindAsync(plan.Current.Directory, cancellationToken).ConfigureAwait(false);
+        await using var session = await inventory.BeginWriteAsync(cancellationToken).ConfigureAwait(false);
+        var actual = session.Find(plan.Current.Directory);
         if (!plan.Current.MatchesInstallation(actual))
             throw new InvalidOperationException("The update plan is stale. Plan the update again.");
 
-        return await ApplyUnderLockAsync(plan, target, callbacks, cancellationToken).ConfigureAwait(false);
+        return await ApplyUnderLockAsync(session, plan, target, callbacks, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<UpdatePlan> PlanSelectedAsync(
@@ -70,7 +70,8 @@ public sealed class ArtifactUpdater
         ArtifactSourceOptions.Configuration sourceOptions, CancellationToken cancellationToken)
     {
         ValidateSelection(targetVersion, destinationDirectory);
-        return await CreateSelectedPlanAsync(id, version, targetVersion, destinationDirectory, sourceOptions, cancellationToken).ConfigureAwait(false);
+        var current = await inventory.FindArtifactAsync(id, version, destinationDirectory, cancellationToken).ConfigureAwait(false);
+        return CreateSelectedPlan(current, id, targetVersion, sourceOptions, cancellationToken);
     }
 
     internal async Task<InstallationReceipt> UpdateSelectedAsync(
@@ -79,13 +80,14 @@ public sealed class ArtifactUpdater
     {
         ValidateSelection(targetVersion, destinationDirectory);
         var callbacks = validations.Capture();
-        await using var lease = await inventory.AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
-        var plan = await CreateSelectedPlanAsync(id, version, targetVersion, destinationDirectory, sourceOptions, cancellationToken).ConfigureAwait(false);
+        await using var session = await inventory.BeginWriteAsync(cancellationToken).ConfigureAwait(false);
+        var current = session.FindArtifact(id, version, destinationDirectory);
+        var plan = CreateSelectedPlan(current, id, targetVersion, sourceOptions, cancellationToken);
         if (plan.Target is not { } target)
             return plan.Current;
 
         inventory.EnsureOutsideInstallation(plan.Current.Directory);
-        return await ApplyUnderLockAsync(plan, target, callbacks, cancellationToken).ConfigureAwait(false);
+        return await ApplyUnderLockAsync(session, plan, target, callbacks, cancellationToken).ConfigureAwait(false);
     }
 
     private static void ValidateSelection(string? targetVersion, string? destinationDirectory)
@@ -96,25 +98,20 @@ public sealed class ArtifactUpdater
             ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
     }
 
-    private async Task<UpdatePlan> CreateSelectedPlanAsync(
-        string id, string? version, string? targetVersion, string? destinationDirectory,
-        ArtifactSourceOptions.Configuration sourceOptions, CancellationToken cancellationToken)
-    {
-        var current = await inventory.FindArtifactAsync(id, version, destinationDirectory, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"No installed artifact matches the selection for '{id}'.");
-
-        return CreatePlan(current, targetVersion, cancellationToken, sourceOptions);
-    }
+    private UpdatePlan CreateSelectedPlan(InstallationReceipt? current, string id, string? targetVersion,
+        ArtifactSourceOptions.Configuration options, CancellationToken token)
+        => CreatePlan(current ?? throw new KeyNotFoundException($"No installed artifact matches the selection for '{id}'."),
+            targetVersion, token, options);
 
     private async Task<InstallationReceipt> ApplyUnderLockAsync(
-        UpdatePlan plan, ArtifactSource target, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
+        Inventory.WriteSession session, UpdatePlan plan, ArtifactSource target, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
     {
         var fetcher = plan.SourceOptions.Bind(target, createFetcher);
 
         var installer = new ArtifactInstaller(fetcher);
         var receipt = await installer.InstallCoreAsync(plan.Current.Directory, null, replaceExisting: true,
             callbacks, cancellationToken).ConfigureAwait(false);
-        return await inventory.RecordCommittedUnderLockAsync(receipt).ConfigureAwait(false);
+        return await session.RecordCommittedAsync(receipt).ConfigureAwait(false);
     }
 
     private UpdatePlan CreatePlan(InstallationReceipt current, string? targetVersion, CancellationToken cancellationToken,
