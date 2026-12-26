@@ -41,6 +41,7 @@ public sealed class ArtifactUpdater
     public async Task<UpdatePlan> PlanAsync(
         string directory, string? targetVersion = null, CancellationToken cancellationToken = default)
     {
+        ValidateSelection(targetVersion, null);
         var current = await inventory.FindAsync(directory, cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException("The inventory has no receipt for the requested directory.");
 
@@ -89,7 +90,7 @@ public sealed class ArtifactUpdater
 
     private static void ValidateSelection(string? targetVersion, string? destinationDirectory)
     {
-        if (targetVersion is not null)
+        if (!string.IsNullOrEmpty(targetVersion))
             ArgumentException.ThrowIfNullOrWhiteSpace(targetVersion);
         if (destinationDirectory is not null)
             ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
@@ -128,10 +129,7 @@ public sealed class ArtifactUpdater
             return new(current, latest is null ? null : ResolveSource(latest), rejected.AsReadOnly(), sourceOptions);
         }
 
-        var entry = catalog.GetArtifact(current.Artifact, targetVersion);
-        var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
-        if (!compatibility.IsCompatible)
-            throw new ArtifactCompatibilityException(compatibility);
+        var entry = catalog.ResolveExact(current.Artifact, targetVersion, hostContext);
 
         return new(current, targetVersion == current.Version ? null : ResolveSource(entry), sourceOptions: sourceOptions);
 

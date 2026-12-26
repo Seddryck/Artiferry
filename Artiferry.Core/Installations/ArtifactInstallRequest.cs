@@ -74,26 +74,12 @@ public sealed class ArtifactInstallRequest
     private ArtifactInstaller CreateInstaller(Inventory? inventory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var entry = ResolveEntry(cancellationToken);
+        var entry = version is not null
+            ? catalog.ResolveExact(id, version, hostContext)
+            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken)
+                ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
         var configuration = sourceOptions.Capture();
         var fetcher = configuration.CreateFetcher(configuration.Resolve(entry));
         return new ArtifactInstaller(fetcher, inventory, validations);
-    }
-
-    private ArtifactEntry ResolveEntry(CancellationToken cancellationToken)
-    {
-        if (version is null)
-        {
-            var versions = catalog.GetVersions(id);
-            return catalog.FindLatestStable(id, versions, hostContext, cancellationToken)
-                ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
-        }
-
-        var entry = catalog.GetArtifact(id, version);
-        var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
-        if (!compatibility.IsCompatible)
-            throw new ArtifactCompatibilityException(compatibility);
-
-        return entry;
     }
 }

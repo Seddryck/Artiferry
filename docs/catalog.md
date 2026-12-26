@@ -133,7 +133,12 @@ current receipt.
 var receipt = await inventory.Artifact(artifactId).UpdateAsync(catalog);
 ```
 
-Pass `targetVersion` for an exact update. The version in
+For both direct and fluent updates, an omitted, null or empty `targetVersion`
+selects the newest compatible stable upgrade. Whitespace-only targets raise
+`ArgumentException`. An explicit version selects that exact entry, including
+a prerelease. Selecting the installed version leaves it unchanged.
+
+The version in
 `inventory.Artifact(artifactId, installedVersion)` filters the installed
 version. Pass `destinationDirectory` if several installations match, or
 `hostContext` to evaluate artifacts that declare host requirements.

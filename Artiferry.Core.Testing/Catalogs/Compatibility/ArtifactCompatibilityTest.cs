@@ -112,6 +112,13 @@ public class ArtifactCompatibilityTest
         var incompatiblePlan = await incompatible.PlanAsync(current.Directory);
         var error = Assert.ThrowsAsync<ArtifactCompatibilityException>(async () => await updater.PlanAsync(current.Directory, "1.1"));
 
+        var request = current.Inventory.Artifact("sales-schema");
+        var fluent = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => request.PlanAsync(catalog, "1.1"));
+        var update = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => request.UpdateAsync(catalog, "1.1"));
+        var install = Assert.ThrowsAsync<ArtifactCompatibilityException>(() => catalog.Artifact("sales-schema", "1.1").ValidateAsync());
+        foreach (var failure in new[] { fluent, update, install })
+            Assert.That(failure!.Compatibility.Diagnostics, Is.EqualTo(error!.Compatibility.Diagnostics));
+
         Assert.That(incompatiblePlan.HasUpdate, Is.False);
         Assert.That(incompatiblePlan.RejectedCandidates.Single().Diagnostics, Has.Count.EqualTo(2));
         Assert.That(plan.HasUpdate, Is.False);
