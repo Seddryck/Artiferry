@@ -8,11 +8,10 @@ public sealed class MirrorTarget
         if (Path.GetDirectoryName(Directory) is null)
             throw new ArgumentException("The mirror directory must have a parent directory.", nameof(directory));
 
-        if (string.IsNullOrWhiteSpace(catalogFileName) || catalogFileName.EndsWith('.') || catalogFileName.EndsWith(' ')
-            || catalogFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || catalogFileName.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0
+        if (string.IsNullOrWhiteSpace(catalogFileName) || catalogFileName.IndexOfAny(['/', '\\']) >= 0
+            || ZipArchiveLayout.InvalidSegment(catalogFileName, portable: true)
             || string.Equals(catalogFileName, CatalogWriter.ArchiveDirectory, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("The catalog filename must be a valid filename distinct from the archives directory.", nameof(catalogFileName));
+            throw new ArgumentException("The catalog filename must be portable and distinct from the archives directory.", nameof(catalogFileName));
 
         CatalogFileName = catalogFileName;
         HttpsBase = httpsBase;

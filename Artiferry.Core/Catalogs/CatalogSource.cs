@@ -21,6 +21,9 @@ public sealed class CatalogSource
 
     internal string? Path { get; private init; }
 
+    // Windows can strip trailing dots and spaces during GetFullPath, before mirror validation.
+    internal string? OriginalFileName { get; private init; }
+
     internal Uri? Uri { get; private init; }
 
     internal Assembly? Assembly { get; private init; }
@@ -31,7 +34,11 @@ public sealed class CatalogSource
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var fullPath = System.IO.Path.GetFullPath(path);
-        return new(CatalogSourceKind.File, fullPath, ValidateDigest(expectedSha256)) { Path = fullPath };
+        return new(CatalogSourceKind.File, fullPath, ValidateDigest(expectedSha256))
+        {
+            Path = fullPath,
+            OriginalFileName = System.IO.Path.GetFileName(path),
+        };
     }
 
     public static CatalogSource FromHttps(Uri uri, string? expectedSha256 = null)

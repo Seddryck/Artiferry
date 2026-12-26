@@ -67,14 +67,15 @@ public sealed class ArtifactMirrorRequest
 
     private MirrorTarget ResolveTarget()
     {
-        if (catalogLocation?.Path is { } path)
+        if (catalogLocation is { Path: { } path, OriginalFileName: { } fileName })
         {
             var directory = Path.GetDirectoryName(path)
                 ?? throw new ArgumentException("The catalog path must identify a file in the mirror directory.");
+            var target = new MirrorTarget(directory, null, fileName);
             if (outputDirectory is not null && !DirectoryPaths.Comparer.Equals(outputDirectory, directory))
                 throw new InvalidOperationException("The output directory must match the directory of the file catalog.");
 
-            return new(directory, null, Path.GetFileName(path));
+            return target;
         }
 
         if (catalogLocation?.Uri is { } uri)

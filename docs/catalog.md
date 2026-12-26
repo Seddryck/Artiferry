@@ -245,6 +245,13 @@ fetch the ZIPs from that URL's `archives/` directory. The mirror destination
 must be new. It becomes visible after the complete bundle is validated and
 written.
 
+Choose a portable catalog filename for both file and HTTPS locations.
+Artiferry validates the final filename, decoding URL escapes for HTTPS.
+It rejects empty names, path separators, invalid filename characters,
+trailing dots or spaces, and the directory name `archives`. Windows device
+names such as `NUL.json`, `con` and `LPT9.backup.json` are reserved on every
+platform. Names such as `console.json` and `COM10.json` are valid.
+
 ### Using a resolved download URL
 
 If a release service returns a download URL for one version, set that
