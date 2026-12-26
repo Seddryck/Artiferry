@@ -123,7 +123,7 @@ public class OciManifestValidationTest
         {
             var validation = Assert.ThrowsAsync<ArtifactValidationException>(() => request.ValidateAsync());
             var install = Assert.ThrowsAsync<ArtifactValidationException>(() => request.InstallAsync(destination));
-            Assert.That(validation!.Violations.Single().Code, Is.EqualTo("artifact-type"));
+            Assert.That(validation!.Violations.Single(), Is.EqualTo(new ArtifactViolation("artifact-type", "Unexpected artifact type.")));
             Assert.That(install!.Violations, Is.EqualTo(validation.Violations));
             Assert.That(Directory.Exists(destination), Is.False);
             Assert.That(requests, Is.EqualTo(new[] { manifestPath, manifestPath }));
@@ -178,8 +178,12 @@ public class OciManifestValidationTest
         Assert.That(requests, Is.Empty);
         Assert.That(manifestChecks, Is.Zero);
 
+        using var unused = new HttpClient(new StubHttpHandler((_, _) => throw new AssertionException("Client changed after planning.")));
         if (applyPlan)
-            request.FromSource("releases").AddOciManifestValidation(_ => false, "added-after-plan", "Later validation.");
+        {
+            request.FromSource("releases").WithOciRegistryClient(new OciRegistryClient(unused))
+                .AddOciManifestValidation(_ => false, "added-after-plan", "Later validation.");
+        }
 
         var manifestPath = $"/v2/artifacts/sales-schema/manifests/{manifestDigest}";
         if (accepted)

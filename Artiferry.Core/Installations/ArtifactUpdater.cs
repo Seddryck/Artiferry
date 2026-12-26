@@ -109,9 +109,7 @@ public sealed class ArtifactUpdater
     private async Task<InstallationReceipt> ApplyUnderLockAsync(
         UpdatePlan plan, ArtifactSource target, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
     {
-        var fetcher = plan.SourceOptions?.CreateFetcher(target) ?? createFetcher(target);
-        if (!ReferenceEquals(fetcher.Source, target))
-            throw new InvalidOperationException("The fetcher must use the source selected in the update plan.");
+        var fetcher = plan.SourceOptions.Bind(target, createFetcher);
 
         var installer = new ArtifactInstaller(fetcher);
         var receipt = await installer.InstallCoreAsync(plan.Current.Directory, null, replaceExisting: true,
@@ -133,7 +131,7 @@ public sealed class ArtifactUpdater
 
         return new(current, targetVersion == current.Version ? null : ResolveSource(entry), sourceOptions: sourceOptions);
 
-        ArtifactSource ResolveSource(ArtifactEntry selected) => sourceOptions?.Resolve(selected) ?? selected.GetSource();
+        ArtifactSource ResolveSource(ArtifactEntry selected) => (sourceOptions ?? ArtifactSourceOptions.Configuration.Default).Resolve(selected);
     }
 
     private ArtifactEntry? FindNewerStableVersion(InstallationReceipt current, List<ArtifactCompatibilityResult> rejected,

@@ -42,7 +42,7 @@ public sealed class ArtifactInstallRequest
 
     /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
     public ArtifactInstallRequest AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
-        => AddOciManifestValidation(ArtifactFetcher.CreateManifestValidation(predicate, code, message));
+        => AddOciManifestValidation(ArtifactSourceOptions.CreateManifestValidation(predicate, code, message));
 
     /// <summary>Adds a callback that checks the package files before installation or during validation.</summary>
     public ArtifactInstallRequest AddValidation(ArtifactValidation validation)
@@ -79,7 +79,7 @@ public sealed class ArtifactInstallRequest
             : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken)
                 ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
         var configuration = sourceOptions.Capture();
-        var fetcher = configuration.CreateFetcher(configuration.Resolve(entry));
+        var fetcher = configuration.Bind(configuration.Resolve(entry), ArtifactFetcher.CreateDefault);
         return new ArtifactInstaller(fetcher, inventory, validations);
     }
 }

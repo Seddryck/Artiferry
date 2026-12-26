@@ -8,7 +8,7 @@ public sealed class UpdatePlan
     {
         Current = current;
         Target = target;
-        SourceOptions = target is not null && sourceOptions?.HasOciOptions == true ? sourceOptions : null;
+        SourceOptions = sourceOptions ?? ArtifactSourceOptions.Configuration.Default;
         RejectedCandidates = rejectedCandidates ?? Array.Empty<ArtifactCompatibilityResult>();
     }
 
@@ -20,5 +20,5 @@ public sealed class UpdatePlan
 
     public bool HasUpdate => Target is not null;
 
-    internal ArtifactSourceOptions.Configuration? SourceOptions { get; }
+    internal ArtifactSourceOptions.Configuration SourceOptions { get; }
 }

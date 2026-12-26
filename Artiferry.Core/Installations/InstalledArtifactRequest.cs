@@ -45,7 +45,7 @@ public sealed class InstalledArtifactRequest
 
     /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
     public InstalledArtifactRequest AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
-        => AddOciManifestValidation(ArtifactFetcher.CreateManifestValidation(predicate, code, message));
+        => AddOciManifestValidation(ArtifactSourceOptions.CreateManifestValidation(predicate, code, message));
 
     /// <summary>Previews the update for the matching installation without fetching the archive.</summary>
     public Task<UpdatePlan> PlanAsync(

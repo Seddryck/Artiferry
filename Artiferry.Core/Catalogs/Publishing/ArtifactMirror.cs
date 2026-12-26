@@ -13,10 +13,10 @@ public sealed class ArtifactMirror
 
     public Task<MirrorResult> CreateAsync(
         MirrorTarget target, IReadOnlyList<MirrorSelection> selections, CancellationToken cancellationToken = default)
-        => CreateAsync(target, selections, resolveSource: null, cancellationToken);
+        => CreateAsync(target, selections, options: null, cancellationToken);
 
     internal async Task<MirrorResult> CreateAsync(
-        MirrorTarget target, IReadOnlyList<MirrorSelection> selections, Func<ArtifactEntry, ArtifactSource>? resolveSource,
+        MirrorTarget target, IReadOnlyList<MirrorSelection> selections, ArtifactSourceOptions.Configuration? options,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -27,6 +27,7 @@ public sealed class ArtifactMirror
         if (Directory.Exists(target.Directory) || File.Exists(target.Directory))
             throw new IOException("The mirror destination already exists.");
 
+        var configuration = options ?? ArtifactSourceOptions.Configuration.Default;
         var entries = new List<(ArtifactEntry Entry, ArtifactSource Source)>(selections.Count);
         var sourceFailures = new List<Exception>();
         foreach (var selection in selections)
@@ -36,9 +37,9 @@ public sealed class ArtifactMirror
             var entry = catalog.GetArtifact(selection.Artifact, selection.Version);
             try
             {
-                entries.Add((entry, resolveSource?.Invoke(entry) ?? entry.GetSource()));
+                entries.Add((entry, configuration.Resolve(entry)));
             }
-            catch (Exception exception) when (resolveSource is not null && exception is (KeyNotFoundException or InvalidOperationException))
+            catch (Exception exception) when (options is not null && exception is (KeyNotFoundException or InvalidOperationException))
             {
                 sourceFailures.Add(new InvalidOperationException(
                     $"Cannot resolve the mirror source for '{entry.Artifact}' version '{entry.Version}'. {exception.Message}", exception));
@@ -55,9 +56,7 @@ public sealed class ArtifactMirror
         foreach (var (entry, source) in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fetcher = createFetcher(source);
-            if (!ReferenceEquals(fetcher.Source, source))
-                throw new InvalidOperationException("The fetcher must use the source selected for the mirror.");
+            var fetcher = configuration.Bind(source, createFetcher);
 
             var archive = Path.Combine(stage.StagingPath, CatalogWriter.ArchivePath(entry.Artifact, entry.Version));
             Directory.CreateDirectory(Path.GetDirectoryName(archive)!);

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Artiferry.Core;
 
 internal sealed class ArtifactSourceOptions
@@ -6,6 +8,28 @@ internal sealed class ArtifactSourceOptions
     private readonly List<OciManifestValidation> validations = [];
     private string? sourceName;
     private OciRegistryClient? registryClient;
+
+    internal static OciManifestValidation CreateManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+
+        return (manifest, _) => ValueTask.FromResult<IReadOnlyList<ArtifactViolation>>(
+            predicate(manifest) ? [] : [new ArtifactViolation(code, message)]);
+    }
+
+    internal static void RequireClientKind(ArtifactSource source, ArtifactSourceKind kind)
+    {
+        if (source.Kind != kind)
+            throw new ArgumentException("The client is incompatible with the artifact source.", nameof(source));
+    }
+
+    internal static void RequireManifestSource(ArtifactSource source)
+    {
+        if (source.Kind != ArtifactSourceKind.Oci)
+            throw new InvalidOperationException("OCI manifest validation requires an OCI source.");
+    }
 
     internal void SetSource(string name)
     {
@@ -36,25 +60,27 @@ internal sealed class ArtifactSourceOptions
 
     internal sealed class Configuration(string? sourceName, OciRegistryClient? registryClient, OciManifestValidation[] validations)
     {
-        internal bool HasOciOptions => registryClient is not null || validations.Length > 0;
+        internal static Configuration Default { get; } = new(null, null, []);
 
         internal ArtifactSource Resolve(ArtifactEntry entry)
         {
             var source = entry.GetSource(sourceName);
-            if (source.Kind != ArtifactSourceKind.Oci)
-            {
-                if (registryClient is not null)
-                    throw new ArgumentException("The client is incompatible with the artifact source.", nameof(source));
-                if (validations.Length > 0)
-                    throw new InvalidOperationException("OCI manifest validation requires an OCI source.");
-            }
+            if (registryClient is not null)
+                RequireClientKind(source, ArtifactSourceKind.Oci);
+            if (validations.Length > 0)
+                RequireManifestSource(source);
 
             return source;
         }
 
-        internal ArtifactFetcher CreateFetcher(ArtifactSource source)
+        internal ArtifactFetcher Bind(ArtifactSource source, Func<ArtifactSource, ArtifactFetcher> factory)
         {
-            var fetcher = registryClient is null ? ArtifactFetcher.CreateDefault(source) : new ArtifactFetcher(source, registryClient);
+            var fetcher = registryClient is not null ? new ArtifactFetcher(source, registryClient)
+                : validations.Length > 0 ? ArtifactFetcher.CreateDefault(source)
+                : factory(source);
+            if (!ReferenceEquals(fetcher?.Source, source))
+                throw new InvalidOperationException("The fetcher must use the selected artifact source.");
+
             foreach (var validation in validations)
                 fetcher.AddOciManifestValidation(validation);
 

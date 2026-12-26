@@ -52,8 +52,8 @@ public sealed class ArtifactMirrorRequest
         cancellationToken.ThrowIfCancellationRequested();
         var target = ResolveTarget();
         var configuration = sourceOptions.Capture();
-        var mirror = new ArtifactMirror(catalog, configuration.CreateFetcher);
-        return await mirror.CreateAsync(target, entries, configuration.Resolve, cancellationToken).ConfigureAwait(false);
+        var mirror = new ArtifactMirror(catalog, ArtifactFetcher.CreateDefault);
+        return await mirror.CreateAsync(target, entries, configuration, cancellationToken).ConfigureAwait(false);
     }
 
     private MirrorTarget ResolveTarget()
