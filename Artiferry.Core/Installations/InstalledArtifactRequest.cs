@@ -1,0 +1,70 @@
+using System.Text.Json;
+
+namespace Artiferry.Core;
+
+public sealed class InstalledArtifactRequest
+{
+    private readonly Inventory inventory;
+    private readonly string id;
+    private readonly string? version;
+    private readonly ArtifactSourceOptions sourceOptions = new();
+
+    internal InstalledArtifactRequest(Inventory inventory, string id, string? version)
+    {
+        this.inventory = inventory;
+        this.id = id;
+        this.version = version;
+    }
+
+    /// <summary>Removes the matching installation and its inventory receipt.</summary>
+    /// <returns>False if no installation matches the selection.</returns>
+    /// <exception cref="InvalidOperationException">Multiple installations match. Specify a destination directory.</exception>
+    public Task<bool> UninstallAsync(string? destinationDirectory = null, CancellationToken cancellationToken = default)
+        => new ArtifactUninstaller(inventory).UninstallSelectedAsync(id, version, destinationDirectory, cancellationToken);
+
+    /// <summary>Uses the named catalog archive source for an update.</summary>
+    public InstalledArtifactRequest FromSource(string name)
+    {
+        sourceOptions.SetSource(name);
+        return this;
+    }
+
+    /// <summary>Uses the configured registry client when updating from an OCI source.</summary>
+    public InstalledArtifactRequest WithOciRegistryClient(OciRegistryClient client)
+    {
+        sourceOptions.SetRegistryClient(client);
+        return this;
+    }
+
+    /// <summary>Validates the verified OCI manifest before its archive blob is fetched.</summary>
+    public InstalledArtifactRequest AddOciManifestValidation(OciManifestValidation validation)
+    {
+        sourceOptions.AddManifestValidation(validation);
+        return this;
+    }
+
+    /// <summary>Adds a predicate with an explicit violation code and message to report when it returns false.</summary>
+    public InstalledArtifactRequest AddOciManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
+        => AddOciManifestValidation(ArtifactSourceOptions.CreateManifestValidation(predicate, code, message));
+
+    /// <summary>Previews the update for the matching installation without fetching the archive.</summary>
+    public Task<UpdatePlan> PlanAsync(
+        Catalog catalog,
+        string? targetVersion = null,
+        string? destinationDirectory = null,
+        ArtifactHostContext? hostContext = null,
+        CancellationToken cancellationToken = default)
+        => new ArtifactUpdater(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault)
+            .PlanSelectedAsync(id, version, targetVersion, destinationDirectory, sourceOptions.Capture(), cancellationToken);
+
+    /// <summary>Updates the matching installation to an exact or newer compatible stable catalog version.</summary>
+    /// <returns>The current receipt if no update is available, or the receipt from the updated installation.</returns>
+    public Task<InstallationReceipt> UpdateAsync(
+        Catalog catalog,
+        string? targetVersion = null,
+        string? destinationDirectory = null,
+        ArtifactHostContext? hostContext = null,
+        CancellationToken cancellationToken = default)
+        => new ArtifactUpdater(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault)
+            .UpdateSelectedAsync(id, version, targetVersion, destinationDirectory, sourceOptions.Capture(), cancellationToken);
+}

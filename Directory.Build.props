@@ -1,0 +1,37 @@
+<Project>
+  <PropertyGroup>
+    <IsPackable Condition="$(MSBuildProjectName.EndsWith('Testing')) Or $(MSBuildProjectName.EndsWith('Tests'))">false</IsPackable>
+    <DebugType>portable</DebugType>
+    <LangVersion>14.0</LangVersion>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotNet.ReproducibleBuilds" Version="2.0.5" PrivateAssets="all" />
+    <PackageReference Include="StyleCop.Analyzers" Version="1.2.0-beta.556" PrivateAssets="all" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <Version>0.0.0</Version>
+    <Authors>Cédric L. Charlier</Authors>
+    <Company>nbiguity</Company>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/Seddryck/Artiferry</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Seddryck/Artiferry</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <SymbolPackageFormat Condition="'$(DebugType)' != 'embedded'">snupkg</SymbolPackageFormat>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

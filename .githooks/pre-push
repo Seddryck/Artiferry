@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+for solution in Artiferry.slnx Artiferry.sln; do
+    if [ -f "$solution" ]; then
+        exec dotnet format "$solution" analyzers --verify-no-changes --no-restore
+    fi
+done

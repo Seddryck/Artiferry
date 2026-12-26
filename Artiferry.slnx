@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/Branding/">
+    <File Path="Build-Logo.ps1" />
+    <File Path="assets/logo/layers/bridge.png" />
+    <File Path="assets/logo/layers/hull.png" />
+    <File Path="assets/logo/layers/hull-accent.png" />
+    <File Path="assets/logo/layers/icon-background.png" />
+    <File Path="assets/logo/layers/logo-background.png" />
+    <File Path="assets/logo/layers/wake.png" />
+    <File Path="assets/logo/layers/wordmark.png" />
+  </Folder>
+  <Project Path="Artiferry.Core.Testing/Artiferry.Core.Testing.csproj" />
+  <Project Path="Artiferry.Core/Artiferry.Core.csproj" />
+</Solution>
