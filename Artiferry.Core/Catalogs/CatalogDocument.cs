@@ -194,10 +194,13 @@ internal sealed partial class CatalogDocument
         => IsPathComponent(value)
             ? value : throw new InvalidDataException("An artifact ID or version is invalid in a source path.");
 
+    internal static bool IsSha256Digest(string? value)
+        => value is { Length: 71 } && value.StartsWith("sha256:", StringComparison.Ordinal) && value[7..].All(Uri.IsHexDigit);
+
     private static string Digest(JsonElement parent, string name)
     {
         var value = Text(parent, name);
-        if (!value.StartsWith("sha256:", StringComparison.Ordinal) || value.Length != 71 || !value[7..].All(Uri.IsHexDigit))
+        if (!IsSha256Digest(value))
             throw new InvalidDataException($"The {name} digest must be a SHA-256 digest.");
         return value.ToLowerInvariant();
     }

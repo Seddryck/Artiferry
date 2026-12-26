@@ -75,7 +75,7 @@ internal sealed class ArtifactSourceOptions
 
         internal ArtifactFetcher Bind(ArtifactSource source, Func<ArtifactSource, ArtifactFetcher> factory)
         {
-            var fetcher = registryClient is not null ? new ArtifactFetcher(source, registryClient)
+            var fetcher = registryClient is not null && source.Kind == ArtifactSourceKind.Oci ? new ArtifactFetcher(source, registryClient)
                 : validations.Length > 0 ? ArtifactFetcher.CreateDefault(source)
                 : factory(source);
             if (!ReferenceEquals(fetcher?.Source, source))

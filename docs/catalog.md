@@ -219,9 +219,10 @@ messages. The ZIP blob is requested only if all checks pass.
 Use `catalog.Mirror()` to copy every version. Pass an artifact ID to select
 all its versions, pass an ID and version for an exact match, or pass a list of
 `MirrorSelection` pairs. `FromSource(name)` selects a named upstream archive
-source. If omitted, Artiferry uses the catalog default or the sole available
-source per entry when there is no default. Every selected entry must have a
-resolvable source before any archive is downloaded.
+source for entries without an override. If omitted, Artiferry uses the catalog
+default or the sole available source per entry when there is no default.
+Every selected entry must have a resolvable source before any archive is
+downloaded.
 
 ```csharp
 var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(upstreamPath));
@@ -243,6 +244,31 @@ publish its contents under `https://mirror.example/releases/` so clients can
 fetch the ZIPs from that URL's `archives/` directory. The mirror destination
 must be new. It becomes visible after the complete bundle is validated and
 written.
+
+### Using a resolved download URL
+
+If a release service returns a download URL for one version, set that
+selection's `Source`. The other selections keep their usual source resolution.
+
+```csharp
+var entry = catalog.GetArtifact("sales-schema", "1.0");
+var download = ArtifactSource.HttpsZip(entry.Artifact, entry.Version, entry.ArchiveDigest,
+    new Uri("https://upstream.example/download?asset=123"));
+var result = await catalog.Mirror([
+    new("sales-schema", "1.0") { Source = download },
+    new("sales-schema", "1.1"),
+]).WriteTo(outputDirectory).CreateAsync();
+```
+
+The URL must be absolute and use HTTPS. Artiferry checks all artifact IDs,
+versions and SHA-256 digests against the catalog before fetching. It sends
+the query string to the download server, verifies the downloaded bytes and
+writes only mirror locations into the new source definitions.
+
+The same selections work with `ArtifactMirror.CreateAsync`. To supply a custom
+client on a fluent request, use `WithFetcherFactory` and construct each
+`ArtifactFetcher` with the exact source passed to the factory. An explicit
+`WithOciRegistryClient` handles OCI sources directly.
 
 ## Building a signed connector snapshot
 

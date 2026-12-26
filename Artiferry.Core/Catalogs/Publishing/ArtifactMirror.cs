@@ -37,7 +37,7 @@ public sealed class ArtifactMirror
             var entry = catalog.GetArtifact(selection.Artifact, selection.Version);
             try
             {
-                entries.Add((entry, configuration.Resolve(entry)));
+                entries.Add((entry, selection.ResolveSource(entry, configuration)));
             }
             catch (Exception exception) when (options is not null && exception is (KeyNotFoundException or InvalidOperationException))
             {
