@@ -1,15 +1,11 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace Artiferry.Core;
 
 /// <summary>Builds a signed, relocatable catalog snapshot from DubUrl connector ZIPs.</summary>
 public sealed class ConnectorCatalogBuilder
 {
-    private const string CatalogFileName = "catalog.json";
-    private const string SignatureFileName = CatalogFileName + ".sig";
-    private const string ArchiveDirectory = "archives";
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private const string SignatureFileName = CatalogWriter.DefaultFileName + ".sig";
 
     public async Task<ConnectorCatalogBuildResult> BuildAsync(string inputDirectory, string outputDirectory,
         RSA signingKey, string keyId, CancellationToken cancellationToken = default)
@@ -33,39 +29,39 @@ public sealed class ConnectorCatalogBuilder
             throw new InvalidDataException("The input directory contains no top-level connector ZIPs.");
 
         using var stage = new StagedDirectory(output);
-        var artifacts = new List<SnapshotArtifact>(archives.Count);
+        var artifacts = new List<CatalogWriter.Entry>(archives.Count);
         var locations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var archive in archives.Order(StringComparer.Ordinal))
         {
             var snapshot = Path.Combine(stage.StagingPath, Path.GetRandomFileName());
             var artifact = await PrepareArchiveAsync(archive, snapshot, cancellationToken).ConfigureAwait(false);
-            var (id, version, _, _) = artifact.Manifest;
-            var relativePath = Path.Combine(id, version + ".zip");
+            var (id, version, _, _, _) = artifact;
+            var relativePath = CatalogWriter.ArchivePath(id, version);
             if (!locations.TryAdd(relativePath, archive))
             {
                 throw new InvalidDataException(
                     $"Connector '{id}' version '{version}' from '{archive}' conflicts with '{locations[relativePath]}'.");
             }
 
-            var destination = Path.Combine(stage.StagingPath, ArchiveDirectory, relativePath);
+            var destination = Path.Combine(stage.StagingPath, relativePath);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Move(snapshot, destination);
             artifacts.Add(artifact);
         }
 
-        var catalog = WriteCatalog(artifacts);
-        _ = CatalogDocument.Parse(catalog, output);
+        var catalog = CatalogWriter.Write(output, "archives", null,
+            artifacts.OrderBy(item => item.Id, StringComparer.Ordinal).ThenBy(item => item.Version, StringComparer.Ordinal));
         cancellationToken.ThrowIfCancellationRequested();
         var signature = CatalogSignature.Sign(catalog, keyId, signingKey);
-        await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, CatalogFileName), catalog, cancellationToken).ConfigureAwait(false);
+        await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, CatalogWriter.DefaultFileName), catalog, cancellationToken).ConfigureAwait(false);
         await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, SignatureFileName), signature, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         stage.Promote(replaceExisting: false);
 
-        return new(Path.Combine(output, CatalogFileName), Path.Combine(output, SignatureFileName), artifacts.Count);
+        return new(Path.Combine(output, CatalogWriter.DefaultFileName), Path.Combine(output, SignatureFileName), artifacts.Count);
     }
 
-    private static async Task<SnapshotArtifact> PrepareArchiveAsync(string input, string snapshot, CancellationToken token)
+    private static async Task<CatalogWriter.Entry> PrepareArchiveAsync(string input, string snapshot, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if ((File.GetAttributes(input) & FileAttributes.ReparsePoint) != 0)
@@ -81,7 +77,8 @@ public sealed class ConnectorCatalogBuilder
         try
         {
             var manifest = await ConnectorPackManifest.ReadAsync(staged, token).ConfigureAwait(false);
-            return new(manifest, "sha256:" + Convert.ToHexString(digest).ToLowerInvariant());
+            return new(manifest.Provider, manifest.Version, "sha256:" + Convert.ToHexString(digest).ToLowerInvariant(),
+                manifest.Metadata, manifest.Requirements);
         }
         catch (ArtifactArchiveException exception)
         {
@@ -92,26 +89,4 @@ public sealed class ConnectorCatalogBuilder
             throw new InvalidDataException($"Connector ZIP '{input}': {exception.Message}", exception);
         }
     }
-
-    private static byte[] WriteCatalog(List<SnapshotArtifact> artifacts)
-        => JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            schemaVersion = CatalogDocument.SchemaVersion,
-            defaultSource = "archives",
-            sources = new
-            {
-                archives = new { type = "file-zip", @base = "./" + ArchiveDirectory, template = "{id}/{version}.zip" },
-            },
-            artifacts = artifacts.OrderBy(item => item.Manifest.Provider, StringComparer.Ordinal)
-                .ThenBy(item => item.Manifest.Version, StringComparer.Ordinal).Select(item => new
-                {
-                    artifact = item.Manifest.Provider,
-                    version = item.Manifest.Version,
-                    digests = new { archive = item.ArchiveDigest },
-                    metadata = item.Manifest.Metadata,
-                    requires = item.Manifest.Requirements,
-                }),
-        }, JsonOptions);
-
-    private sealed record SnapshotArtifact(ConnectorPackManifest Manifest, string ArchiveDigest);
 }

@@ -2,10 +2,7 @@ namespace Artiferry.Core;
 
 public sealed class MirrorTarget
 {
-    internal const string DefaultCatalogFileName = "catalog.json";
-    internal const string ArchiveDirectory = "archives";
-
-    internal MirrorTarget(string directory, Uri? httpsBase, string catalogFileName = DefaultCatalogFileName)
+    internal MirrorTarget(string directory, Uri? httpsBase, string catalogFileName = CatalogWriter.DefaultFileName)
     {
         Directory = DirectoryPaths.Normalize(directory);
         if (Path.GetDirectoryName(Directory) is null)
@@ -14,7 +11,7 @@ public sealed class MirrorTarget
         if (string.IsNullOrWhiteSpace(catalogFileName) || catalogFileName.EndsWith('.') || catalogFileName.EndsWith(' ')
             || catalogFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
             || catalogFileName.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0
-            || string.Equals(catalogFileName, ArchiveDirectory, StringComparison.OrdinalIgnoreCase))
+            || string.Equals(catalogFileName, CatalogWriter.ArchiveDirectory, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The catalog filename must be a valid filename distinct from the archives directory.", nameof(catalogFileName));
 
         CatalogFileName = catalogFileName;

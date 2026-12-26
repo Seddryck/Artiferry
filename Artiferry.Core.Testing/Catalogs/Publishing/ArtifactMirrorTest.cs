@@ -87,18 +87,23 @@ public class ArtifactMirrorTest
             ? await catalog.Mirror("sales-schema", "1.0")
                 .FromSource("oci")
                 .WithOciRegistryClient(new OciRegistryClient(registryClient))
-                .WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/artifacts/connectors.json")))
+                .WithCatalogLocation(CatalogSource.FromHttps(new Uri("https://mirror.example/releases/artifacts/connectors.json")))
                 .WriteTo(output)
                 .CreateAsync()
-            : await mirror.CreateAsync(MirrorTarget.Https(output, new Uri("https://mirror.example/artifacts")),
+            : await mirror.CreateAsync(MirrorTarget.Https(output, new Uri("https://mirror.example/releases/artifacts")),
                 [new("sales-schema", "1.0")]);
         Assert.That(result.CatalogPath, Is.EqualTo(Path.Combine(output, useFluentApi ? "connectors.json" : "catalog.json")));
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(result.CatalogPath));
+        var emitted = document.RootElement.GetProperty("artifacts")[0];
+        Assert.That(emitted.GetProperty("digests").TryGetProperty("manifest", out _), Is.False);
+        Assert.That(emitted.TryGetProperty("metadata", out _), Is.False);
+        Assert.That(emitted.TryGetProperty("requires", out _), Is.False);
         registryAvailable = false;
 
         var mirrored = await new CatalogReader().ReadAsync(CatalogSource.FromFile(result.CatalogPath));
         using var mirrorClient = new HttpClient(new StubHttpHandler((request, _) =>
         {
-            Assert.That(request.RequestUri!.AbsoluteUri, Is.EqualTo("https://mirror.example/artifacts/archives/sales-schema/1.0.zip"));
+            Assert.That(request.RequestUri!.AbsoluteUri, Is.EqualTo("https://mirror.example/releases/artifacts/archives/sales-schema/1.0.zip"));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StreamContent(File.OpenRead(Path.Combine(output, "archives", "sales-schema", "1.0.zip"))),

@@ -1,16 +1,7 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
-
 namespace Artiferry.Core;
 
 public sealed class ArtifactMirror
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
-
     private readonly Catalog catalog;
     private readonly Func<ArtifactSource, ArtifactFetcher> createFetcher;
 
@@ -57,8 +48,8 @@ public sealed class ArtifactMirror
         if (sourceFailures.Count > 0)
             throw new AggregateException("The mirror source could not be resolved for every selected entry.", sourceFailures);
 
-        var document = WriteCatalog(target, entries.Select(selection => selection.Entry));
-        _ = CatalogDocument.Parse(document, target.Directory);
+        var document = CatalogWriter.Write(target.Directory, "mirror", target.HttpsBase,
+            entries.Select(selection => ToCatalogEntry(selection.Entry)));
 
         using var stage = new StagedDirectory(target.Directory);
         foreach (var (entry, source) in entries)
@@ -68,7 +59,7 @@ public sealed class ArtifactMirror
             if (!ReferenceEquals(fetcher.Source, source))
                 throw new InvalidOperationException("The fetcher must use the source selected for the mirror.");
 
-            var archive = Path.Combine(stage.StagingPath, MirrorTarget.ArchiveDirectory, entry.Artifact, entry.Version + ".zip");
+            var archive = Path.Combine(stage.StagingPath, CatalogWriter.ArchivePath(entry.Artifact, entry.Version));
             Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
             await using var zip = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
             await using var file = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
@@ -81,32 +72,7 @@ public sealed class ArtifactMirror
         return new(Path.Combine(target.Directory, target.CatalogFileName));
     }
 
-    private static byte[] WriteCatalog(MirrorTarget target, IEnumerable<ArtifactEntry> entries)
-    {
-        var https = target.HttpsBase;
-        var document = new
-        {
-            schemaVersion = CatalogDocument.SchemaVersion,
-            defaultSource = "mirror",
-            sources = new
-            {
-                mirror = new
-                {
-                    type = https is null ? "file-zip" : "https-zip",
-                    @base = https is null ? "./" + MirrorTarget.ArchiveDirectory : new Uri(https, MirrorTarget.ArchiveDirectory + "/").AbsoluteUri,
-                    template = "{id}/{version}.zip",
-                },
-            },
-            artifacts = entries.Select(entry => new
-            {
-                artifact = entry.Artifact,
-                version = entry.Version,
-                digests = new { archive = entry.ArchiveDigest },
-                metadata = entry.Metadata,
-                requires = entry.Requirements.Count == 0 ? null : entry.Requirements.Select(requirement => requirement.Definition),
-            }),
-        };
-
-        return JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
-    }
+    private static CatalogWriter.Entry ToCatalogEntry(ArtifactEntry entry)
+        => new(entry.Artifact, entry.Version, entry.ArchiveDigest, entry.Metadata,
+            entry.Requirements.Count == 0 ? null : entry.Requirements.Select(requirement => (object)requirement.Definition));
 }
