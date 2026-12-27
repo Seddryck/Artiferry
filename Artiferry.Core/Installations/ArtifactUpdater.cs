@@ -32,6 +32,8 @@ public sealed class ArtifactUpdater
         this.createFetcher = createFetcher ?? throw new ArgumentNullException(nameof(createFetcher));
     }
 
+    internal ArtifactVersionConstraints Constraints { get; init; }
+
     public ArtifactUpdater AddValidation(ArtifactValidation validation)
     {
         validations.Add(validation);
@@ -124,7 +126,7 @@ public sealed class ArtifactUpdater
             return new(current, latest is null ? null : ResolveSource(latest), rejected.AsReadOnly(), sourceOptions);
         }
 
-        var entry = catalog.ResolveExact(current.Artifact, targetVersion, hostContext);
+        var entry = catalog.ResolveExact(current.Artifact, targetVersion, hostContext, Constraints, current.Version);
 
         return new(current, targetVersion == current.Version ? null : ResolveSource(entry), sourceOptions: sourceOptions);
 
@@ -134,13 +136,14 @@ public sealed class ArtifactUpdater
     private ArtifactEntry? FindNewerStableVersion(InstallationReceipt current, List<ArtifactCompatibilityResult> rejected,
         CancellationToken cancellationToken)
     {
-        if (!catalog.TryGetVersions(current.Artifact, out var candidates))
+        if (Constraints.Policy == UpdatePolicy.Pinned || !catalog.TryGetVersions(current.Artifact, out var candidates))
             return null;
 
         var installed = Catalog.ParseArtifactVersion(current.Version, out var installedPrerelease)
             ?? throw new InvalidOperationException("The installed version cannot be ordered. Specify a target version.");
 
         return catalog.FindLatestStable(current.Artifact, candidates, hostContext, cancellationToken,
-            candidate => candidate > installed || (candidate == installed && installedPrerelease), rejected);
+            candidate => (candidate > installed || (candidate == installed && installedPrerelease))
+                && Constraints.AllowsStable(candidate, installed), rejected);
     }
 }

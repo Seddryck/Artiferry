@@ -85,6 +85,22 @@ version to install that exact catalog entry, including a prerelease. A missing
 or incompatible exact version fails. Use the named `hostContext` argument
 to evaluate versions that declare host requirements.
 
+Use `WithVersionRange` to install the newest compatible stable release
+within a NuGet interval.
+
+```csharp
+var receipt = await catalog.Artifact("postgresql")
+    .WithVersionRange("[2.0.0,3.0.0)")
+    .InstallAsync(directory, inventory);
+```
+
+Square brackets include a bound and parentheses exclude it. This interval
+includes 2.0.0 and excludes 3.0.0. Use `(2.0.0,3.0.0]` for the opposite
+bounds or `[2.4.1]` for a single version. The range constrains the artifact
+version independently of any host assembly requirements. Malformed ranges
+fail when configured. If no compatible stable version qualifies, the install
+fails before downloading or changing the destination.
+
 Both forms use the catalog's `defaultSource` to locate the archive. If no
 default is declared, a single available source is used. To override this, use
 `FromSource(name)` with a name from the catalog's `sources`. If that source
@@ -218,6 +234,41 @@ var receipt = await new ArtifactUpdater(catalog, inventory).ApplyAsync(plan);
 ```
 
 Use `request.UpdateAsync(catalog)` to update directly with the same options.
+
+### Limiting updates
+
+The version passed to `inventory.Artifact` identifies the installed receipt.
+`WithVersionRange` limits the target. `WithUpdatePolicy` limits how far the
+target can move from the installed version. Both options belong to the
+request and apply equally to planning and updating.
+
+```csharp
+var request = inventory.Artifact("postgresql", "2.4.1")
+    .WithVersionRange("[2.4.0,2.9.0)")
+    .WithUpdatePolicy(UpdatePolicy.Minor);
+var plan = await request.PlanAsync(catalog);
+var receipt = await request.UpdateAsync(catalog);
+```
+
+For an installed 2.4.1 with compatible releases 2.4.9, 2.9.0 and 3.2.0,
+the policies alone produce these results.
+
+| Policy | Automatic candidates | Result |
+| --- | --- | --- |
+| `Pinned` | None | Keep 2.4.1 |
+| `Patch` | Same major and minor | 2.4.9 |
+| `Minor` | Same major | 2.9.0 |
+| `Major` (default) | Any newer compatible stable version | 3.2.0 |
+
+The example combines Minor with a range excluding 2.9.0, so it selects
+2.4.9. Patch with `[2.5.0,3.0.0)` yields no target. Automatic selection
+never downgrades or chooses prereleases. When no newer release qualifies,
+the plan has no target and applying it leaves the files and receipt intact.
+
+Explicit targets can select a prerelease or a downgrade within the configured
+range and policy. Pinned permits only the installed version. A conflicting
+explicit target raises an error before any download. Artiferry never
+substitutes another release for an explicit target.
 
 ## OCI downloads
 

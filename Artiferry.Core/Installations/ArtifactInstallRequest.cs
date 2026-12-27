@@ -10,6 +10,7 @@ public sealed class ArtifactInstallRequest
     private readonly ArtifactHostContext? hostContext;
     private readonly ArtifactSourceOptions sourceOptions = new();
     private readonly FileValidations validations = new();
+    private ArtifactVersionConstraints constraints;
     private IArtifactMetadata? receiptMetadata;
     private bool replaceExisting;
 
@@ -19,6 +20,13 @@ public sealed class ArtifactInstallRequest
         this.id = id;
         this.version = version;
         this.hostContext = hostContext;
+    }
+
+    /// <summary>Limits the selected artifact version to a NuGet interval, including when a version is explicit.</summary>
+    public ArtifactInstallRequest WithVersionRange(string versionRange)
+    {
+        constraints = constraints.WithRange(versionRange);
+        return this;
     }
 
     /// <summary>Uses the named catalog archive source for the selected version.</summary>
@@ -101,10 +109,13 @@ public sealed class ArtifactInstallRequest
     private ArtifactInstaller CreateInstaller(Inventory? inventory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var limits = constraints;
         var entry = version is not null
-            ? catalog.ResolveExact(id, version, hostContext)
-            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken)
-                ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
+            ? catalog.ResolveExact(id, version, hostContext, limits)
+            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken, candidate => limits.AllowsStable(candidate))
+                ?? throw new InvalidOperationException(limits.Range is null
+                    ? $"Artifact '{id}' has no compatible stable version."
+                    : $"Artifact '{id}' has no compatible stable version in range {limits.Range}.");
         var configuration = sourceOptions.Capture();
         var fetcher = configuration.Bind(configuration.Resolve(entry), ArtifactFetcher.CreateDefault);
         return new ArtifactInstaller(fetcher, inventory, validations);

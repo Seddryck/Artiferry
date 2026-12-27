@@ -91,8 +91,10 @@ public sealed class Catalog
         => TryGetArtifact(id, version, out var artifact)
             ? artifact : throw new KeyNotFoundException($"Artifact '{id}' version '{version}' was not found.");
 
-    internal ArtifactEntry ResolveExact(string id, string version, ArtifactHostContext? hostContext)
+    internal ArtifactEntry ResolveExact(string id, string version, ArtifactHostContext? hostContext,
+        ArtifactVersionConstraints constraints = default, string? installedVersion = null)
     {
+        constraints.CheckExact(version, installedVersion);
         var entry = GetArtifact(id, version);
         var compatibility = ArtifactCompatibility.Evaluate(entry, hostContext);
         if (!compatibility.IsCompatible)
