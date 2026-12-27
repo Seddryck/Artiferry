@@ -10,6 +10,8 @@ public sealed class ArtifactInstallRequest
     private readonly ArtifactHostContext? hostContext;
     private readonly ArtifactSourceOptions sourceOptions = new();
     private readonly FileValidations validations = new();
+    private IArtifactMetadata? receiptMetadata;
+    private bool replaceExisting;
 
     internal ArtifactInstallRequest(Catalog catalog, string id, string? version, ArtifactHostContext? hostContext)
     {
@@ -23,6 +25,28 @@ public sealed class ArtifactInstallRequest
     public ArtifactInstallRequest FromSource(string name)
     {
         sourceOptions.SetSource(name);
+        return this;
+    }
+
+    /// <summary>Uses a caller-owned client for HTTPS ZIP downloads during validation and installation.</summary>
+    public ArtifactInstallRequest WithHttpClient(HttpClient client)
+    {
+        sourceOptions.SetHttpClient(client);
+        return this;
+    }
+
+    /// <summary>Attaches application metadata to the returned receipt and any recorded inventory entry.</summary>
+    public ArtifactInstallRequest WithReceiptMetadata(IArtifactMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        receiptMetadata = metadata;
+        return this;
+    }
+
+    /// <summary>Allows a validated, staged installation to replace an existing destination directory.</summary>
+    public ArtifactInstallRequest ReplaceExisting(bool enabled = true)
+    {
+        replaceExisting = enabled;
         return this;
     }
 
@@ -68,7 +92,10 @@ public sealed class ArtifactInstallRequest
         string destinationDirectory, Inventory? inventory, CancellationToken cancellationToken = default)
     {
         var installer = CreateInstaller(inventory, cancellationToken);
-        return await installer.InstallAsync(destinationDirectory, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var installation = receiptMetadata is { } metadata
+            ? installer.InstallAsync(destinationDirectory, metadata, replaceExisting, cancellationToken)
+            : installer.InstallAsync(destinationDirectory, replaceExisting, cancellationToken);
+        return await installation.ConfigureAwait(false);
     }
 
     private ArtifactInstaller CreateInstaller(Inventory? inventory, CancellationToken cancellationToken)

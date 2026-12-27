@@ -88,8 +88,8 @@ to evaluate versions that declare host requirements.
 Both forms use the catalog's `defaultSource` to locate the archive. If no
 default is declared, a single available source is used. To override this, use
 `FromSource(name)` with a name from the catalog's `sources`. If that source
-is unavailable for the selected version, the request fails. The destination
-must be new.
+is unavailable for the selected version, the request fails. By default the
+destination must be new.
 
 To record the receipt automatically, pass a local inventory to the install.
 
@@ -122,6 +122,35 @@ active, even if its own timeout throws `OperationCanceledException`, Artiferry
 records a `validation-error` and continues. Corrupt ZIP entries still raise
 `ArtifactArchiveException` immediately. A failed or cancelled check preserves
 the existing installation and receipt.
+
+### Reinstalling a pinned version with a receipt
+
+Use `ReplaceExisting()` to opt into replacing an existing installation.
+For example, given an application record
+`ConnectorMetadata(bool Active, string Provenance) : IArtifactMetadata`
+and a caller-owned `HttpClient` named `httpClient`, use one request to
+download, validate, replace and record the selected version.
+
+```csharp
+var inventory = await Inventory.OpenAsync<ConnectorMetadata>(inventoryPath);
+var receipt = await catalog.Artifact(artifactId, "2.4.0")
+    .FromSource("releases")
+    .WithHttpClient(httpClient)
+    .WithReceiptMetadata(new ConnectorMetadata(true, "approved"))
+    .ReplaceExisting()
+    .AddValidation(ValidatePackage)
+    .InstallAsync(destinationDirectory, inventory, cancellationToken);
+```
+
+These options apply only to this request. The client requires an HTTPS ZIP
+source and stays open for the caller. Both `ValidateAsync` and `InstallAsync`
+use it and verify the archive digest. Each operation fetches the archive
+once. Without an inventory the returned receipt still includes the metadata.
+
+Before promotion, a failed check or cancellation leaves the old files and
+receipt intact. After promotion Artiferry finishes the inventory write even
+if cancellation arrives. If the write fails, retry recording the receipt
+from `InventoryUpdateException.Receipt`, which includes the metadata.
 
 ## Uninstalling an artifact
 

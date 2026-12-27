@@ -128,6 +128,47 @@ public class InventoryWriteSessionTest
         Assert.That(await inventory.FindAsync(directory), Is.Null);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task FluentInstall_AfterPromotion_CommitsMetadataOrReturnsReceiptForRetry(bool writeFails)
+    {
+        using var root = new TestDirectory();
+        using var cancellation = new CancellationTokenSource();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.0", ZipTestData.Create(("data.txt", "payload"))));
+        var path = Path.Combine(root.Path, "inventory.json");
+        var directory = Path.Combine(root.Path, "installed");
+        var inventory = new CountingInventory(path, () =>
+        {
+            Assert.That(File.Exists(Path.Combine(directory, "data.txt")), Is.True);
+            if (writeFails)
+                throw new IOException("Unable to persist the inventory.");
+            cancellation.Cancel();
+        });
+        var metadata = new InstallMetadata("approved");
+        var request = catalog.Artifact("sales-schema").WithReceiptMetadata(metadata);
+        var typed = new Inventory<InstallMetadata>(path);
+        Task<InstallationReceipt> InstallAsync() => request.InstallAsync(directory, inventory, cancellation.Token);
+        if (writeFails)
+        {
+            var failure = Assert.ThrowsAsync<InventoryUpdateException>(() => InstallAsync());
+            Assert.That(failure!.InnerException, Is.TypeOf<IOException>());
+            Assert.That(failure.Receipt.Metadata, Is.EqualTo(metadata));
+            Assert.That(await typed.FindAsync(directory), Is.Null);
+            await typed.RecordAsync(failure.Receipt);
+        }
+        else
+        {
+            var receipt = await InstallAsync();
+            Assert.That(cancellation.IsCancellationRequested, Is.True);
+            Assert.That(receipt.Metadata, Is.EqualTo(metadata));
+        }
+
+        inventory.AssertCounts(1, 1);
+        Assert.That((await typed.FindAsync(directory))!.Metadata, Is.EqualTo(metadata));
+    }
+
+    private sealed record InstallMetadata(string Provenance) : IArtifactMetadata;
+
     private sealed class CountingInventory(string path, Action? beforeSave = null) : Inventory(path)
     {
         private int reads;
