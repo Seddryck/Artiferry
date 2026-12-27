@@ -48,11 +48,29 @@ for a local file, `CatalogSource.FromHttps` for an HTTPS address, or
 
 ## Reading catalog bytes
 
-When the caller already has a catalog snapshot, pass its bytes or open
-stream to `CatalogReader.ReadAsync` or `InspectAsync`. A supplied stream
-is read from its current position and remains open. Pass `baseDirectory`
-for relative `file-zip` sources and `expectedSha256` to verify a pinned
-digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
+After authenticating a snapshot, pass the same `ReadOnlyMemory<byte>` or
+`Stream` to `Catalog.OpenAsync`. Supply `baseDirectory` for relative
+`file-zip` sources and optionally pass a pinned digest as 64 hex digits.
+
+```csharp
+var catalog = await Catalog.OpenAsync(trustedBytes, expectedSha256: pinnedDigest,
+    baseDirectory: snapshotDirectory, cancellationToken: cancellationToken);
+var entry = catalog.GetArtifact("sales-schema", "1.0");
+var declared = catalog.Sources.TryGetValue("oci", out var kind);
+var available = entry.Sources.Any(source => source.Name == "oci");
+var declaredDefault = catalog.DefaultSource;
+```
+
+`Catalog.Sources` maps every declared name to its `ArtifactSourceKind`.
+An OCI source can be declared but unavailable to an entry that lacks a
+manifest digest. `Catalog.DefaultSource` is null when the publisher omitted
+`defaultSource`, even when `entry.GetSource()` can select a sole source.
+
+The stream overload reads from the current position and leaves the stream
+open, including on failure or cancellation. These overloads use the same
+checks as `CatalogReader.ReadAsync`. Use `CatalogReader.InspectAsync` for
+diagnostics without opening the catalog. For authenticity checks, see
+[detached catalog signatures](catalog-signatures.md).
 
 ## Installing an artifact
 
@@ -70,8 +88,8 @@ to evaluate versions that declare host requirements.
 Both forms use the catalog's `defaultSource` to locate the archive. If no
 default is declared, a single available source is used. To override this, use
 `FromSource(name)` with a name from the catalog's `sources`. If that source
-is unavailable for the selected version, the request fails. The destination
-must be new.
+is unavailable for the selected version, the request fails. By default the
+destination must be new.
 
 To record the receipt automatically, pass a local inventory to the install.
 
@@ -104,6 +122,35 @@ active, even if its own timeout throws `OperationCanceledException`, Artiferry
 records a `validation-error` and continues. Corrupt ZIP entries still raise
 `ArtifactArchiveException` immediately. A failed or cancelled check preserves
 the existing installation and receipt.
+
+### Reinstalling a pinned version with a receipt
+
+Use `ReplaceExisting()` to opt into replacing an existing installation.
+For example, given an application record
+`ConnectorMetadata(bool Active, string Provenance) : IArtifactMetadata`
+and a caller-owned `HttpClient` named `httpClient`, use one request to
+download, validate, replace and record the selected version.
+
+```csharp
+var inventory = await Inventory.OpenAsync<ConnectorMetadata>(inventoryPath);
+var receipt = await catalog.Artifact(artifactId, "2.4.0")
+    .FromSource("releases")
+    .WithHttpClient(httpClient)
+    .WithReceiptMetadata(new ConnectorMetadata(true, "approved"))
+    .ReplaceExisting()
+    .AddValidation(ValidatePackage)
+    .InstallAsync(destinationDirectory, inventory, cancellationToken);
+```
+
+These options apply only to this request. The client requires an HTTPS ZIP
+source and stays open for the caller. Both `ValidateAsync` and `InstallAsync`
+use it and verify the archive digest. Each operation fetches the archive
+once. Without an inventory the returned receipt still includes the metadata.
+
+Before promotion, a failed check or cancellation leaves the old files and
+receipt intact. After promotion Artiferry finishes the inventory write even
+if cancellation arrives. If the write fails, retry recording the receipt
+from `InventoryUpdateException.Receipt`, which includes the metadata.
 
 ## Uninstalling an artifact
 
@@ -251,6 +298,33 @@ It rejects empty names, path separators, invalid filename characters,
 trailing dots or spaces, and the directory name `archives`. Windows device
 names such as `NUL.json`, `con` and `LPT9.backup.json` are reserved on every
 platform. Names such as `console.json` and `COM10.json` are valid.
+
+### Choosing which metadata to publish
+
+By default a mirror copies each entry's metadata. Use
+`WithMetadataProjection` to return a JSON object for each selected
+`ArtifactEntry`, or return `null` to leave metadata out. For example, this
+mirror keeps the entire nested `extensions` object and drops other fields,
+including `downloadUri` and `catalogProvenance`.
+
+```csharp
+var result = await catalog.Mirror()
+    .WithMetadataProjection(entry =>
+    {
+        if (entry.Metadata is not { } metadata ||
+            !metadata.TryGetProperty("extensions", out var extensions))
+            return null;
+
+        return JsonSerializer.SerializeToElement(new { extensions });
+    })
+    .WriteTo(outputDirectory)
+    .CreateAsync();
+```
+
+The callback can inspect `entry.Artifact` and `entry.Version`. It runs before
+downloads and works with `WithFetcherFactory`. The original catalog, archive
+digests and requirements stay unchanged. Artiferry publishes the filtered
+catalog together with the verified archives in one operation.
 
 ### Using a resolved download URL
 

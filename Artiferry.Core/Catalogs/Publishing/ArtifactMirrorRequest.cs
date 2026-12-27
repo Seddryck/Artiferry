@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Artiferry.Core;
 
 public sealed class ArtifactMirrorRequest
@@ -6,6 +8,7 @@ public sealed class ArtifactMirrorRequest
     private readonly IReadOnlyList<MirrorSelection> entries;
     private readonly ArtifactSourceOptions sourceOptions = new();
     private Func<ArtifactSource, ArtifactFetcher> createFetcher = ArtifactFetcher.CreateDefault;
+    private Func<ArtifactEntry, JsonElement?>? projectMetadata;
     private CatalogSource? catalogLocation;
     private string? outputDirectory;
 
@@ -27,6 +30,14 @@ public sealed class ArtifactMirrorRequest
     {
         ArgumentNullException.ThrowIfNull(factory);
         createFetcher = factory;
+        return this;
+    }
+
+    /// <summary>Projects each selected entry's metadata before fetching archives. Return a JSON object or null to omit metadata.</summary>
+    public ArtifactMirrorRequest WithMetadataProjection(Func<ArtifactEntry, JsonElement?> projection)
+    {
+        ArgumentNullException.ThrowIfNull(projection);
+        projectMetadata = projection;
         return this;
     }
 
@@ -62,7 +73,7 @@ public sealed class ArtifactMirrorRequest
         var target = ResolveTarget();
         var configuration = sourceOptions.Capture();
         var mirror = new ArtifactMirror(catalog, createFetcher);
-        return await mirror.CreateAsync(target, entries, configuration, cancellationToken).ConfigureAwait(false);
+        return await mirror.CreateAsync(target, entries, configuration, projectMetadata, cancellationToken).ConfigureAwait(false);
     }
 
     private MirrorTarget ResolveTarget()
