@@ -5,6 +5,7 @@ public sealed class ArtifactMirrorRequest
     private readonly Catalog catalog;
     private readonly IReadOnlyList<MirrorSelection> entries;
     private readonly ArtifactSourceOptions sourceOptions = new();
+    private Func<ArtifactSource, ArtifactFetcher> createFetcher = ArtifactFetcher.CreateDefault;
     private CatalogSource? catalogLocation;
     private string? outputDirectory;
 
@@ -14,10 +15,18 @@ public sealed class ArtifactMirrorRequest
         this.entries = entries;
     }
 
-    /// <summary>Fetches every selected entry from the named upstream archive source.</summary>
+    /// <summary>Uses the named upstream source for entries without an explicit source.</summary>
     public ArtifactMirrorRequest FromSource(string name)
     {
         sourceOptions.SetSource(name);
+        return this;
+    }
+
+    /// <summary>Creates fetchers for the selected sources, except when an explicit OCI client handles the source.</summary>
+    public ArtifactMirrorRequest WithFetcherFactory(Func<ArtifactSource, ArtifactFetcher> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        createFetcher = factory;
         return this;
     }
 
@@ -52,20 +61,21 @@ public sealed class ArtifactMirrorRequest
         cancellationToken.ThrowIfCancellationRequested();
         var target = ResolveTarget();
         var configuration = sourceOptions.Capture();
-        var mirror = new ArtifactMirror(catalog, ArtifactFetcher.CreateDefault);
+        var mirror = new ArtifactMirror(catalog, createFetcher);
         return await mirror.CreateAsync(target, entries, configuration, cancellationToken).ConfigureAwait(false);
     }
 
     private MirrorTarget ResolveTarget()
     {
-        if (catalogLocation?.Path is { } path)
+        if (catalogLocation is { Path: { } path, OriginalFileName: { } fileName })
         {
             var directory = Path.GetDirectoryName(path)
                 ?? throw new ArgumentException("The catalog path must identify a file in the mirror directory.");
+            var target = new MirrorTarget(directory, null, fileName);
             if (outputDirectory is not null && !DirectoryPaths.Comparer.Equals(outputDirectory, directory))
                 throw new InvalidOperationException("The output directory must match the directory of the file catalog.");
 
-            return new(directory, null, Path.GetFileName(path));
+            return target;
         }
 
         if (catalogLocation?.Uri is { } uri)
