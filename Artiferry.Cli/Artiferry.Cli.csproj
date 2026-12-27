@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>artiferry</ToolCommandName>
+    <Description>Apply an Artiferry inventory snapshot to a machine.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Artiferry.Core/Artiferry.Core.csproj" />
+  </ItemGroup>
+</Project>
