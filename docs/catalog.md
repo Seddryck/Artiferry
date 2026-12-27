@@ -252,6 +252,33 @@ trailing dots or spaces, and the directory name `archives`. Windows device
 names such as `NUL.json`, `con` and `LPT9.backup.json` are reserved on every
 platform. Names such as `console.json` and `COM10.json` are valid.
 
+### Choosing which metadata to publish
+
+By default a mirror copies each entry's metadata. Use
+`WithMetadataProjection` to return a JSON object for each selected
+`ArtifactEntry`, or return `null` to leave metadata out. For example, this
+mirror keeps the entire nested `extensions` object and drops other fields,
+including `downloadUri` and `catalogProvenance`.
+
+```csharp
+var result = await catalog.Mirror()
+    .WithMetadataProjection(entry =>
+    {
+        if (entry.Metadata is not { } metadata ||
+            !metadata.TryGetProperty("extensions", out var extensions))
+            return null;
+
+        return JsonSerializer.SerializeToElement(new { extensions });
+    })
+    .WriteTo(outputDirectory)
+    .CreateAsync();
+```
+
+The callback can inspect `entry.Artifact` and `entry.Version`. It runs before
+downloads and works with `WithFetcherFactory`. The original catalog, archive
+digests and requirements stay unchanged. Artiferry publishes the filtered
+catalog together with the verified archives in one operation.
+
 ### Using a resolved download URL
 
 If a release service returns a download URL for one version, set that
