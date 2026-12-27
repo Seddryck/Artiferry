@@ -39,6 +39,8 @@ public partial class Inventory
     {
         public ValueTask DisposeAsync() => lease.DisposeAsync();
 
+        internal IReadOnlyDictionary<string, StoredReceipt> Entries => entries;
+
         internal InstallationReceipt? Find(string directory) => owner.Find(entries, directory);
 
         internal InstallationReceipt? FindArtifact(string id, string? version, string? destinationDirectory)
@@ -60,12 +62,12 @@ public partial class Inventory
         }
 
         // Promotion has succeeded. Finish the receipt even if the caller cancels.
-        internal async Task<InstallationReceipt> RecordCommittedAsync(InstallationReceipt receipt)
+        internal async Task<InstallationReceipt> RecordCommittedAsync(InstallationReceipt receipt, bool preserveExistingMetadata = true)
         {
             try
             {
                 var stored = owner.Encode(receipt);
-                if (stored.Metadata is null && entries.TryGetValue(receipt.Directory, out var previous)
+                if (preserveExistingMetadata && stored.Metadata is null && entries.TryGetValue(receipt.Directory, out var previous)
                     && previous.Artifact == receipt.Artifact && previous.Metadata is { } metadata)
                 {
                     stored = stored with { Metadata = metadata };

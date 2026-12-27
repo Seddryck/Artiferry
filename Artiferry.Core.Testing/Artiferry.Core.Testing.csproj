@@ -14,6 +14,7 @@
   <ItemGroup>
     <Using Include="NUnit.Framework" />
     <EmbeddedResource Include="../docs/catalog-1.0.json" LogicalName="catalog-1.0.json" />
+    <ProjectReference Include="../Artiferry.Cli/Artiferry.Cli.csproj" />
     <ProjectReference Include="../Artiferry.Core/Artiferry.Core.csproj" />
   </ItemGroup>
 </Project>
