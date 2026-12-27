@@ -7,6 +7,7 @@ internal sealed class ArtifactSourceOptions
     private readonly object configurationLock = new();
     private readonly List<OciManifestValidation> validations = [];
     private string? sourceName;
+    private HttpClient? httpClient;
     private OciRegistryClient? registryClient;
 
     internal static OciManifestValidation CreateManifestValidation(Func<JsonElement, bool> predicate, string code, string message)
@@ -38,6 +39,13 @@ internal sealed class ArtifactSourceOptions
             sourceName = name;
     }
 
+    internal void SetHttpClient(HttpClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        lock (configurationLock)
+            httpClient = client;
+    }
+
     internal void SetRegistryClient(OciRegistryClient client)
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -55,16 +63,19 @@ internal sealed class ArtifactSourceOptions
     internal Configuration Capture()
     {
         lock (configurationLock)
-            return new(sourceName, registryClient, validations.ToArray());
+            return new(sourceName, httpClient, registryClient, validations.ToArray());
     }
 
-    internal sealed class Configuration(string? sourceName, OciRegistryClient? registryClient, OciManifestValidation[] validations)
+    internal sealed class Configuration(string? sourceName, HttpClient? httpClient, OciRegistryClient? registryClient,
+        OciManifestValidation[] validations)
     {
-        internal static Configuration Default { get; } = new(null, null, []);
+        internal static Configuration Default { get; } = new(null, null, null, []);
 
         internal ArtifactSource Resolve(ArtifactEntry entry)
         {
             var source = entry.GetSource(sourceName);
+            if (httpClient is not null)
+                RequireClientKind(source, ArtifactSourceKind.HttpsZip);
             if (registryClient is not null)
                 RequireClientKind(source, ArtifactSourceKind.Oci);
             if (validations.Length > 0)
@@ -75,9 +86,13 @@ internal sealed class ArtifactSourceOptions
 
         internal ArtifactFetcher Bind(ArtifactSource source, Func<ArtifactSource, ArtifactFetcher> factory)
         {
-            var fetcher = registryClient is not null ? new ArtifactFetcher(source, registryClient)
-                : validations.Length > 0 ? ArtifactFetcher.CreateDefault(source)
-                : factory(source);
+            var fetcher = source.Kind switch
+            {
+                ArtifactSourceKind.HttpsZip when httpClient is not null => new ArtifactFetcher(source, httpClient),
+                ArtifactSourceKind.Oci when registryClient is not null => new ArtifactFetcher(source, registryClient),
+                ArtifactSourceKind.Oci when validations.Length > 0 => ArtifactFetcher.CreateDefault(source),
+                _ => factory(source),
+            };
             if (!ReferenceEquals(fetcher?.Source, source))
                 throw new InvalidOperationException("The fetcher must use the selected artifact source.");
 

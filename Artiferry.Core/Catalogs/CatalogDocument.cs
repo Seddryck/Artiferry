@@ -8,9 +8,18 @@ internal sealed partial class CatalogDocument
 {
     internal const string SchemaVersion = "1.0";
 
-    private CatalogDocument(IReadOnlyList<ArtifactEntry> artifacts) => Artifacts = artifacts;
+    private CatalogDocument(IReadOnlyList<ArtifactEntry> artifacts, Dictionary<string, SourceDefinition> sources, string? defaultSource)
+    {
+        Artifacts = artifacts;
+        Sources = sources.ToDictionary(pair => pair.Key, pair => pair.Value.Kind, StringComparer.Ordinal).AsReadOnly();
+        DefaultSource = defaultSource;
+    }
 
     internal IReadOnlyList<ArtifactEntry> Artifacts { get; }
+
+    internal IReadOnlyDictionary<string, ArtifactSourceKind> Sources { get; }
+
+    internal string? DefaultSource { get; }
 
     internal static CatalogDocument Parse(ReadOnlyMemory<byte> bytes, string? directory = null)
     {
@@ -41,7 +50,7 @@ internal sealed partial class CatalogDocument
             artifacts.Add(entry);
         }
 
-        return new(artifacts.AsReadOnly());
+        return new(artifacts.AsReadOnly(), sources, defaultSource);
     }
 
     private static ArtifactEntry ReadArtifact(JsonElement item, Dictionary<string, SourceDefinition> sources, string? defaultSource)
@@ -194,10 +203,13 @@ internal sealed partial class CatalogDocument
         => IsPathComponent(value)
             ? value : throw new InvalidDataException("An artifact ID or version is invalid in a source path.");
 
+    internal static bool IsSha256Digest(string? value)
+        => value is { Length: 71 } && value.StartsWith("sha256:", StringComparison.Ordinal) && value[7..].All(Uri.IsHexDigit);
+
     private static string Digest(JsonElement parent, string name)
     {
         var value = Text(parent, name);
-        if (!value.StartsWith("sha256:", StringComparison.Ordinal) || value.Length != 71 || !value[7..].All(Uri.IsHexDigit))
+        if (!IsSha256Digest(value))
             throw new InvalidDataException($"The {name} digest must be a SHA-256 digest.");
         return value.ToLowerInvariant();
     }

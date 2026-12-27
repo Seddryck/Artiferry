@@ -9,6 +9,7 @@
     <File Path="assets/logo/layers/wake.png" />
     <File Path="assets/logo/layers/wordmark.png" />
   </Folder>
+  <Project Path="Artiferry.Cli/Artiferry.Cli.csproj" />
   <Project Path="Artiferry.Core.Testing/Artiferry.Core.Testing.csproj" />
   <Project Path="Artiferry.Core/Artiferry.Core.csproj" />
 </Solution>

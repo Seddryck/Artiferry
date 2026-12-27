@@ -181,7 +181,10 @@ public partial class Inventory
         }
     }
 
-    internal virtual async Task<Dictionary<string, StoredReceipt>> ReadAsync(CancellationToken token)
+    internal virtual Task<Dictionary<string, StoredReceipt>> ReadAsync(CancellationToken token)
+        => ReadFileAsync(path, allowMissing: true, token);
+
+    private static async Task<Dictionary<string, StoredReceipt>> ReadFileAsync(string path, bool allowMissing, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var entries = new Dictionary<string, StoredReceipt>(DirectoryPaths.Comparer);
@@ -200,7 +203,7 @@ public partial class Inventory
                     throw new InvalidDataException("The installation inventory contains duplicate installation directories.");
             }
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception exception) when (allowMissing && exception is (FileNotFoundException or DirectoryNotFoundException))
         {
         }
         catch (Exception exception) when (exception is ArgumentException or JsonException)

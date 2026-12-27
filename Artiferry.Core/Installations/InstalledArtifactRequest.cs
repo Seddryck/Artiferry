@@ -8,6 +8,7 @@ public sealed class InstalledArtifactRequest
     private readonly string id;
     private readonly string? version;
     private readonly ArtifactSourceOptions sourceOptions = new();
+    private ArtifactVersionConstraints constraints;
 
     internal InstalledArtifactRequest(Inventory inventory, string id, string? version)
     {
@@ -21,6 +22,20 @@ public sealed class InstalledArtifactRequest
     /// <exception cref="InvalidOperationException">Multiple installations match. Specify a destination directory.</exception>
     public Task<bool> UninstallAsync(string? destinationDirectory = null, CancellationToken cancellationToken = default)
         => new ArtifactUninstaller(inventory).UninstallSelectedAsync(id, version, destinationDirectory, cancellationToken);
+
+    /// <summary>Limits update targets to a NuGet interval without changing the installed version filter.</summary>
+    public InstalledArtifactRequest WithVersionRange(string versionRange)
+    {
+        constraints = constraints.WithRange(versionRange);
+        return this;
+    }
+
+    /// <summary>Limits updates relative to the installed version. The default allows any major version.</summary>
+    public InstalledArtifactRequest WithUpdatePolicy(UpdatePolicy policy)
+    {
+        constraints = constraints.WithPolicy(policy);
+        return this;
+    }
 
     /// <summary>Uses the named catalog archive source for an update.</summary>
     public InstalledArtifactRequest FromSource(string name)
@@ -54,7 +69,7 @@ public sealed class InstalledArtifactRequest
         string? destinationDirectory = null,
         ArtifactHostContext? hostContext = null,
         CancellationToken cancellationToken = default)
-        => new ArtifactUpdater(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault)
+        => CreateUpdater(catalog, hostContext)
             .PlanSelectedAsync(id, version, targetVersion, destinationDirectory, sourceOptions.Capture(), cancellationToken);
 
     /// <summary>Updates the matching installation to an exact or newer compatible stable catalog version.</summary>
@@ -65,6 +80,9 @@ public sealed class InstalledArtifactRequest
         string? destinationDirectory = null,
         ArtifactHostContext? hostContext = null,
         CancellationToken cancellationToken = default)
-        => new ArtifactUpdater(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault)
+        => CreateUpdater(catalog, hostContext)
             .UpdateSelectedAsync(id, version, targetVersion, destinationDirectory, sourceOptions.Capture(), cancellationToken);
+
+    private ArtifactUpdater CreateUpdater(Catalog catalog, ArtifactHostContext? hostContext)
+        => new(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault) { Constraints = constraints };
 }

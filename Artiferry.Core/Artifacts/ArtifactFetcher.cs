@@ -46,8 +46,7 @@ public sealed class ArtifactFetcher
         ArgumentNullException.ThrowIfNull(source);
         ArtifactSourceOptions.RequireClientKind(source, kind);
 
-        if (source.ArchiveDigest is null || !source.ArchiveDigest.StartsWith("sha256:", StringComparison.Ordinal)
-            || source.ArchiveDigest.Length != 71 || !source.ArchiveDigest[7..].All(Uri.IsHexDigit))
+        if (!CatalogDocument.IsSha256Digest(source.ArchiveDigest))
             throw new ArgumentException("The source requires an archive SHA-256 digest.", nameof(source));
 
         Source = source;

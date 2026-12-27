@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Artiferry.Core;
 
 public sealed class ArtifactMirror
@@ -13,11 +15,11 @@ public sealed class ArtifactMirror
 
     public Task<MirrorResult> CreateAsync(
         MirrorTarget target, IReadOnlyList<MirrorSelection> selections, CancellationToken cancellationToken = default)
-        => CreateAsync(target, selections, options: null, cancellationToken);
+        => CreateAsync(target, selections, options: null, projectMetadata: null, cancellationToken);
 
     internal async Task<MirrorResult> CreateAsync(
         MirrorTarget target, IReadOnlyList<MirrorSelection> selections, ArtifactSourceOptions.Configuration? options,
-        CancellationToken cancellationToken)
+        Func<ArtifactEntry, JsonElement?>? projectMetadata, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(selections);
@@ -37,7 +39,7 @@ public sealed class ArtifactMirror
             var entry = catalog.GetArtifact(selection.Artifact, selection.Version);
             try
             {
-                entries.Add((entry, configuration.Resolve(entry)));
+                entries.Add((entry, selection.ResolveSource(entry, configuration)));
             }
             catch (Exception exception) when (options is not null && exception is (KeyNotFoundException or InvalidOperationException))
             {
@@ -50,8 +52,9 @@ public sealed class ArtifactMirror
             throw new AggregateException("The mirror source could not be resolved for every selected entry.", sourceFailures);
 
         var document = CatalogWriter.Write(target.Directory, "mirror", target.HttpsBase,
-            entries.Select(selection => ToCatalogEntry(selection.Entry)));
+            entries.Select(selection => ToCatalogEntry(selection.Entry, projectMetadata, cancellationToken)));
 
+        cancellationToken.ThrowIfCancellationRequested();
         using var stage = new StagedDirectory(target.Directory);
         foreach (var (entry, source) in entries)
         {
@@ -71,7 +74,15 @@ public sealed class ArtifactMirror
         return new(Path.Combine(target.Directory, target.CatalogFileName));
     }
 
-    private static CatalogWriter.Entry ToCatalogEntry(ArtifactEntry entry)
-        => new(entry.Artifact, entry.Version, entry.ArchiveDigest, entry.Metadata,
+    private static CatalogWriter.Entry ToCatalogEntry(ArtifactEntry entry, Func<ArtifactEntry, JsonElement?>? projectMetadata,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var metadata = projectMetadata is null ? entry.Metadata : projectMetadata(entry);
+        if (metadata is { ValueKind: not JsonValueKind.Object })
+            throw new ArgumentException("The metadata projection must return a JSON object or null.", nameof(projectMetadata));
+
+        return new(entry.Artifact, entry.Version, entry.ArchiveDigest, metadata,
             entry.Requirements.Count == 0 ? null : entry.Requirements.Select(requirement => (object)requirement.Definition));
+    }
 }

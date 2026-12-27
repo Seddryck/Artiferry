@@ -9,7 +9,9 @@ It reads catalogs, verifies ZIPs fetched over HTTPS, OCI, or from disk, and
 records installations by directory. It can also create HTTPS and offline
 mirror bundles.
 
-See the [catalog format](docs/catalog.md) and [example](docs/catalog-1.0.json).
+The `artiferry apply` command reproduces installations from a copy of an
+inventory. See [applying a lock file](docs/apply.md), the
+[catalog format](docs/catalog.md) and the [example](docs/catalog-1.0.json).
 
 ## Contributing
 

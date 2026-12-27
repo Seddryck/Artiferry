@@ -10,6 +10,9 @@ public sealed class ArtifactInstallRequest
     private readonly ArtifactHostContext? hostContext;
     private readonly ArtifactSourceOptions sourceOptions = new();
     private readonly FileValidations validations = new();
+    private ArtifactVersionConstraints constraints;
+    private IArtifactMetadata? receiptMetadata;
+    private bool replaceExisting;
 
     internal ArtifactInstallRequest(Catalog catalog, string id, string? version, ArtifactHostContext? hostContext)
     {
@@ -19,10 +22,39 @@ public sealed class ArtifactInstallRequest
         this.hostContext = hostContext;
     }
 
+    /// <summary>Limits the selected artifact version to a NuGet interval, including when a version is explicit.</summary>
+    public ArtifactInstallRequest WithVersionRange(string versionRange)
+    {
+        constraints = constraints.WithRange(versionRange);
+        return this;
+    }
+
     /// <summary>Uses the named catalog archive source for the selected version.</summary>
     public ArtifactInstallRequest FromSource(string name)
     {
         sourceOptions.SetSource(name);
+        return this;
+    }
+
+    /// <summary>Uses a caller-owned client for HTTPS ZIP downloads during validation and installation.</summary>
+    public ArtifactInstallRequest WithHttpClient(HttpClient client)
+    {
+        sourceOptions.SetHttpClient(client);
+        return this;
+    }
+
+    /// <summary>Attaches application metadata to the returned receipt and any recorded inventory entry.</summary>
+    public ArtifactInstallRequest WithReceiptMetadata(IArtifactMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        receiptMetadata = metadata;
+        return this;
+    }
+
+    /// <summary>Allows a validated, staged installation to replace an existing destination directory.</summary>
+    public ArtifactInstallRequest ReplaceExisting(bool enabled = true)
+    {
+        replaceExisting = enabled;
         return this;
     }
 
@@ -68,16 +100,22 @@ public sealed class ArtifactInstallRequest
         string destinationDirectory, Inventory? inventory, CancellationToken cancellationToken = default)
     {
         var installer = CreateInstaller(inventory, cancellationToken);
-        return await installer.InstallAsync(destinationDirectory, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var installation = receiptMetadata is { } metadata
+            ? installer.InstallAsync(destinationDirectory, metadata, replaceExisting, cancellationToken)
+            : installer.InstallAsync(destinationDirectory, replaceExisting, cancellationToken);
+        return await installation.ConfigureAwait(false);
     }
 
     private ArtifactInstaller CreateInstaller(Inventory? inventory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var limits = constraints;
         var entry = version is not null
-            ? catalog.ResolveExact(id, version, hostContext)
-            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken)
-                ?? throw new InvalidOperationException($"Artifact '{id}' has no compatible stable version.");
+            ? catalog.ResolveExact(id, version, hostContext, limits)
+            : catalog.FindLatestStable(id, catalog.GetVersions(id), hostContext, cancellationToken, candidate => limits.AllowsStable(candidate))
+                ?? throw new InvalidOperationException(limits.Range is null
+                    ? $"Artifact '{id}' has no compatible stable version."
+                    : $"Artifact '{id}' has no compatible stable version in range {limits.Range}.");
         var configuration = sourceOptions.Capture();
         var fetcher = configuration.Bind(configuration.Resolve(entry), ArtifactFetcher.CreateDefault);
         return new ArtifactInstaller(fetcher, inventory, validations);

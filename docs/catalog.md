@@ -48,11 +48,29 @@ for a local file, `CatalogSource.FromHttps` for an HTTPS address, or
 
 ## Reading catalog bytes
 
-When the caller already has a catalog snapshot, pass its bytes or open
-stream to `CatalogReader.ReadAsync` or `InspectAsync`. A supplied stream
-is read from its current position and remains open. Pass `baseDirectory`
-for relative `file-zip` sources and `expectedSha256` to verify a pinned
-digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
+After authenticating a snapshot, pass the same `ReadOnlyMemory<byte>` or
+`Stream` to `Catalog.OpenAsync`. Supply `baseDirectory` for relative
+`file-zip` sources and optionally pass a pinned digest as 64 hex digits.
+
+```csharp
+var catalog = await Catalog.OpenAsync(trustedBytes, expectedSha256: pinnedDigest,
+    baseDirectory: snapshotDirectory, cancellationToken: cancellationToken);
+var entry = catalog.GetArtifact("sales-schema", "1.0");
+var declared = catalog.Sources.TryGetValue("oci", out var kind);
+var available = entry.Sources.Any(source => source.Name == "oci");
+var declaredDefault = catalog.DefaultSource;
+```
+
+`Catalog.Sources` maps every declared name to its `ArtifactSourceKind`.
+An OCI source can be declared but unavailable to an entry that lacks a
+manifest digest. `Catalog.DefaultSource` is null when the publisher omitted
+`defaultSource`, even when `entry.GetSource()` can select a sole source.
+
+The stream overload reads from the current position and leaves the stream
+open, including on failure or cancellation. These overloads use the same
+checks as `CatalogReader.ReadAsync`. Use `CatalogReader.InspectAsync` for
+diagnostics without opening the catalog. For authenticity checks, see
+[detached catalog signatures](catalog-signatures.md).
 
 ## Installing an artifact
 
@@ -67,11 +85,27 @@ version to install that exact catalog entry, including a prerelease. A missing
 or incompatible exact version fails. Use the named `hostContext` argument
 to evaluate versions that declare host requirements.
 
+Use `WithVersionRange` to install the newest compatible stable release
+within a NuGet interval.
+
+```csharp
+var receipt = await catalog.Artifact("postgresql")
+    .WithVersionRange("[2.0.0,3.0.0)")
+    .InstallAsync(directory, inventory);
+```
+
+Square brackets include a bound and parentheses exclude it. This interval
+includes 2.0.0 and excludes 3.0.0. Use `(2.0.0,3.0.0]` for the opposite
+bounds or `[2.4.1]` for a single version. The range constrains the artifact
+version independently of any host assembly requirements. Malformed ranges
+fail when configured. If no compatible stable version qualifies, the install
+fails before downloading or changing the destination.
+
 Both forms use the catalog's `defaultSource` to locate the archive. If no
 default is declared, a single available source is used. To override this, use
 `FromSource(name)` with a name from the catalog's `sources`. If that source
-is unavailable for the selected version, the request fails. The destination
-must be new.
+is unavailable for the selected version, the request fails. By default the
+destination must be new.
 
 To record the receipt automatically, pass a local inventory to the install.
 
@@ -104,6 +138,35 @@ active, even if its own timeout throws `OperationCanceledException`, Artiferry
 records a `validation-error` and continues. Corrupt ZIP entries still raise
 `ArtifactArchiveException` immediately. A failed or cancelled check preserves
 the existing installation and receipt.
+
+### Reinstalling a pinned version with a receipt
+
+Use `ReplaceExisting()` to opt into replacing an existing installation.
+For example, given an application record
+`ConnectorMetadata(bool Active, string Provenance) : IArtifactMetadata`
+and a caller-owned `HttpClient` named `httpClient`, use one request to
+download, validate, replace and record the selected version.
+
+```csharp
+var inventory = await Inventory.OpenAsync<ConnectorMetadata>(inventoryPath);
+var receipt = await catalog.Artifact(artifactId, "2.4.0")
+    .FromSource("releases")
+    .WithHttpClient(httpClient)
+    .WithReceiptMetadata(new ConnectorMetadata(true, "approved"))
+    .ReplaceExisting()
+    .AddValidation(ValidatePackage)
+    .InstallAsync(destinationDirectory, inventory, cancellationToken);
+```
+
+These options apply only to this request. The client requires an HTTPS ZIP
+source and stays open for the caller. Both `ValidateAsync` and `InstallAsync`
+use it and verify the archive digest. Each operation fetches the archive
+once. Without an inventory the returned receipt still includes the metadata.
+
+Before promotion, a failed check or cancellation leaves the old files and
+receipt intact. After promotion Artiferry finishes the inventory write even
+if cancellation arrives. If the write fails, retry recording the receipt
+from `InventoryUpdateException.Receipt`, which includes the metadata.
 
 ## Uninstalling an artifact
 
@@ -172,6 +235,41 @@ var receipt = await new ArtifactUpdater(catalog, inventory).ApplyAsync(plan);
 
 Use `request.UpdateAsync(catalog)` to update directly with the same options.
 
+### Limiting updates
+
+The version passed to `inventory.Artifact` identifies the installed receipt.
+`WithVersionRange` limits the target. `WithUpdatePolicy` limits how far the
+target can move from the installed version. Both options belong to the
+request and apply equally to planning and updating.
+
+```csharp
+var request = inventory.Artifact("postgresql", "2.4.1")
+    .WithVersionRange("[2.4.0,2.9.0)")
+    .WithUpdatePolicy(UpdatePolicy.Minor);
+var plan = await request.PlanAsync(catalog);
+var receipt = await request.UpdateAsync(catalog);
+```
+
+For an installed 2.4.1 with compatible releases 2.4.9, 2.9.0 and 3.2.0,
+the policies alone produce these results.
+
+| Policy | Automatic candidates | Result |
+| --- | --- | --- |
+| `Pinned` | None | Keep 2.4.1 |
+| `Patch` | Same major and minor | 2.4.9 |
+| `Minor` | Same major | 2.9.0 |
+| `Major` (default) | Any newer compatible stable version | 3.2.0 |
+
+The example combines Minor with a range excluding 2.9.0, so it selects
+2.4.9. Patch with `[2.5.0,3.0.0)` yields no target. Automatic selection
+never downgrades or chooses prereleases. When no newer release qualifies,
+the plan has no target and applying it leaves the files and receipt intact.
+
+Explicit targets can select a prerelease or a downgrade within the configured
+range and policy. Pinned permits only the installed version. A conflicting
+explicit target raises an error before any download. Artiferry never
+substitutes another release for an explicit target.
+
 ## OCI downloads
 
 An OCI manifest must contain exactly one layer. The layer must use the
@@ -219,9 +317,10 @@ messages. The ZIP blob is requested only if all checks pass.
 Use `catalog.Mirror()` to copy every version. Pass an artifact ID to select
 all its versions, pass an ID and version for an exact match, or pass a list of
 `MirrorSelection` pairs. `FromSource(name)` selects a named upstream archive
-source. If omitted, Artiferry uses the catalog default or the sole available
-source per entry when there is no default. Every selected entry must have a
-resolvable source before any archive is downloaded.
+source for entries without an override. If omitted, Artiferry uses the catalog
+default or the sole available source per entry when there is no default.
+Every selected entry must have a resolvable source before any archive is
+downloaded.
 
 ```csharp
 var catalog = await Catalog.OpenAsync(CatalogSource.FromFile(upstreamPath));
@@ -243,6 +342,65 @@ publish its contents under `https://mirror.example/releases/` so clients can
 fetch the ZIPs from that URL's `archives/` directory. The mirror destination
 must be new. It becomes visible after the complete bundle is validated and
 written.
+
+Choose a portable catalog filename for both file and HTTPS locations.
+Artiferry validates the final filename, decoding URL escapes for HTTPS.
+It rejects empty names, path separators, invalid filename characters,
+trailing dots or spaces, and the directory name `archives`. Windows device
+names such as `NUL.json`, `con` and `LPT9.backup.json` are reserved on every
+platform. Names such as `console.json` and `COM10.json` are valid.
+
+### Choosing which metadata to publish
+
+By default a mirror copies each entry's metadata. Use
+`WithMetadataProjection` to return a JSON object for each selected
+`ArtifactEntry`, or return `null` to leave metadata out. For example, this
+mirror keeps the entire nested `extensions` object and drops other fields,
+including `downloadUri` and `catalogProvenance`.
+
+```csharp
+var result = await catalog.Mirror()
+    .WithMetadataProjection(entry =>
+    {
+        if (entry.Metadata is not { } metadata ||
+            !metadata.TryGetProperty("extensions", out var extensions))
+            return null;
+
+        return JsonSerializer.SerializeToElement(new { extensions });
+    })
+    .WriteTo(outputDirectory)
+    .CreateAsync();
+```
+
+The callback can inspect `entry.Artifact` and `entry.Version`. It runs before
+downloads and works with `WithFetcherFactory`. The original catalog, archive
+digests and requirements stay unchanged. Artiferry publishes the filtered
+catalog together with the verified archives in one operation.
+
+### Using a resolved download URL
+
+If a release service returns a download URL for one version, set that
+selection's `Source`. The other selections keep their usual source resolution.
+
+```csharp
+var entry = catalog.GetArtifact("sales-schema", "1.0");
+var download = ArtifactSource.HttpsZip(entry.Artifact, entry.Version, entry.ArchiveDigest,
+    new Uri("https://upstream.example/download?asset=123"));
+var result = await catalog.Mirror([
+    new("sales-schema", "1.0") { Source = download },
+    new("sales-schema", "1.1"),
+]).WriteTo(outputDirectory).CreateAsync();
+```
+
+The URL must be absolute and use HTTPS. Artiferry checks all artifact IDs,
+versions and SHA-256 digests against the catalog before fetching. It sends
+the query string to the download server, verifies the downloaded bytes and
+writes only mirror locations into the new source definitions.
+
+The same selections work with `ArtifactMirror.CreateAsync`. To supply a custom
+client on a fluent request, use `WithFetcherFactory` and construct each
+`ArtifactFetcher` with the exact source passed to the factory. An explicit
+`WithOciRegistryClient` handles OCI sources directly.
 
 ## Building a signed connector snapshot
 
