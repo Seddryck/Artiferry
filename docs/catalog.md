@@ -48,11 +48,29 @@ for a local file, `CatalogSource.FromHttps` for an HTTPS address, or
 
 ## Reading catalog bytes
 
-When the caller already has a catalog snapshot, pass its bytes or open
-stream to `CatalogReader.ReadAsync` or `InspectAsync`. A supplied stream
-is read from its current position and remains open. Pass `baseDirectory`
-for relative `file-zip` sources and `expectedSha256` to verify a pinned
-digest. For authenticity checks, see [detached catalog signatures](catalog-signatures.md).
+After authenticating a snapshot, pass the same `ReadOnlyMemory<byte>` or
+`Stream` to `Catalog.OpenAsync`. Supply `baseDirectory` for relative
+`file-zip` sources and optionally pass a pinned digest as 64 hex digits.
+
+```csharp
+var catalog = await Catalog.OpenAsync(trustedBytes, expectedSha256: pinnedDigest,
+    baseDirectory: snapshotDirectory, cancellationToken: cancellationToken);
+var entry = catalog.GetArtifact("sales-schema", "1.0");
+var declared = catalog.Sources.TryGetValue("oci", out var kind);
+var available = entry.Sources.Any(source => source.Name == "oci");
+var declaredDefault = catalog.DefaultSource;
+```
+
+`Catalog.Sources` maps every declared name to its `ArtifactSourceKind`.
+An OCI source can be declared but unavailable to an entry that lacks a
+manifest digest. `Catalog.DefaultSource` is null when the publisher omitted
+`defaultSource`, even when `entry.GetSource()` can select a sole source.
+
+The stream overload reads from the current position and leaves the stream
+open, including on failure or cancellation. These overloads use the same
+checks as `CatalogReader.ReadAsync`. Use `CatalogReader.InspectAsync` for
+diagnostics without opening the catalog. For authenticity checks, see
+[detached catalog signatures](catalog-signatures.md).
 
 ## Installing an artifact
 

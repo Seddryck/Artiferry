@@ -8,9 +8,18 @@ internal sealed partial class CatalogDocument
 {
     internal const string SchemaVersion = "1.0";
 
-    private CatalogDocument(IReadOnlyList<ArtifactEntry> artifacts) => Artifacts = artifacts;
+    private CatalogDocument(IReadOnlyList<ArtifactEntry> artifacts, Dictionary<string, SourceDefinition> sources, string? defaultSource)
+    {
+        Artifacts = artifacts;
+        Sources = sources.ToDictionary(pair => pair.Key, pair => pair.Value.Kind, StringComparer.Ordinal).AsReadOnly();
+        DefaultSource = defaultSource;
+    }
 
     internal IReadOnlyList<ArtifactEntry> Artifacts { get; }
+
+    internal IReadOnlyDictionary<string, ArtifactSourceKind> Sources { get; }
+
+    internal string? DefaultSource { get; }
 
     internal static CatalogDocument Parse(ReadOnlyMemory<byte> bytes, string? directory = null)
     {
@@ -41,7 +50,7 @@ internal sealed partial class CatalogDocument
             artifacts.Add(entry);
         }
 
-        return new(artifacts.AsReadOnly());
+        return new(artifacts.AsReadOnly(), sources, defaultSource);
     }
 
     private static ArtifactEntry ReadArtifact(JsonElement item, Dictionary<string, SourceDefinition> sources, string? defaultSource)

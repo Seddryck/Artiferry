@@ -10,6 +10,8 @@ public sealed class Catalog
     internal Catalog(CatalogDocument document)
     {
         Artifacts = document.Artifacts;
+        Sources = document.Sources;
+        DefaultSource = document.DefaultSource;
         artifacts = Artifacts.ToDictionary(entry => (entry.Artifact, entry.Version));
         versions = Artifacts.GroupBy(entry => entry.Artifact, StringComparer.Ordinal)
             .ToDictionary(group => group.Key,
@@ -21,9 +23,27 @@ public sealed class Catalog
 
     public IReadOnlyList<ArtifactEntry> Artifacts { get; }
 
+    /// <summary>Gets all declared archive sources, including sources unavailable to individual entries.</summary>
+    /// <value>A read-only mapping from case-sensitive source names to their kinds.</value>
+    public IReadOnlyDictionary<string, ArtifactSourceKind> Sources { get; }
+
+    /// <summary>Gets the default source declared by the publisher.</summary>
+    /// <value>The declared name or null when omitted, even when only one source is available.</value>
+    public string? DefaultSource { get; }
+
     /// <summary>Reads and validates a catalog from the specified source.</summary>
     public static Task<Catalog> OpenAsync(CatalogSource source, CancellationToken cancellationToken = default)
         => new CatalogReader().ReadAsync(source, cancellationToken);
+
+    /// <summary>Opens a catalog from the current stream position and leaves the stream open.</summary>
+    public static Task<Catalog> OpenAsync(Stream stream, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
+        => new CatalogReader().ReadAsync(stream, expectedSha256, baseDirectory, cancellationToken);
+
+    /// <summary>Opens catalog bytes using the supplied base directory for relative file sources.</summary>
+    public static Task<Catalog> OpenAsync(ReadOnlyMemory<byte> bytes, string? expectedSha256 = null,
+        string? baseDirectory = null, CancellationToken cancellationToken = default)
+        => new CatalogReader().ReadAsync(bytes, expectedSha256, baseDirectory, cancellationToken);
 
     /// <summary>Selects an exact version or the newest compatible stable version for installation.</summary>
     public ArtifactInstallRequest Artifact(string id, string? version = null, ArtifactHostContext? hostContext = null)
