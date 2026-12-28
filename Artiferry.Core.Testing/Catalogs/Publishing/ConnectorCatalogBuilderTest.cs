@@ -6,6 +6,27 @@ namespace Artiferry.Core.Testing;
 public class ConnectorCatalogBuilderTest
 {
     [Test]
+    public async Task BuildSigned_ReservesAndReturnsTheSignatureWrittenToTheSnapshot()
+    {
+        using var root = new TestDirectory();
+        using var key = RSA.Create(2048);
+        await File.WriteAllBytesAsync(Path.Combine(root.Path, "pack.zip"), CreatePack());
+        var publisher = new CatalogPublisher("Stable", key, Path.Combine(root.Path, "state"));
+        var expiry = DateTimeOffset.UtcNow.AddDays(1);
+        var result = await new ConnectorCatalogBuilder().BuildSignedAsync(root.Path, Path.Combine(root.Path, "snapshot"), publisher, expiry);
+        var publication = result.Publication!;
+        var signature = await File.ReadAllBytesAsync(result.SignaturePath);
+        var catalog = await File.ReadAllBytesAsync(result.CatalogPath);
+        var keys = new Dictionary<string, RSA> { [publication.KeyId] = key };
+        var verified = CatalogSignature.Verify(catalog, signature, keys, "stable");
+
+        Assert.That(publication.Signature, Is.EqualTo(signature));
+        Assert.That(verified.Claims!.Revision, Is.EqualTo(publication.Revision));
+        Assert.That(verified.Claims.ExpiresAt, Is.EqualTo(expiry));
+        Assert.That((await publisher.SignAsync(catalog)).Revision, Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task Build_PublishesRelocatableSignedSnapshotWithExactArchives()
     {
         using var root = new TestDirectory();

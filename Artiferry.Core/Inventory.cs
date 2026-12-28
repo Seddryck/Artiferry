@@ -127,12 +127,6 @@ public partial class Inventory
             throw new ArgumentException("Keep the inventory file outside the installation directory.", nameof(directory));
     }
 
-    private static bool IsLockContention(IOException exception)
-    {
-        var code = exception.HResult & 0xffff;
-        return OperatingSystem.IsWindows() ? code is 32 or 33 : code is 11 or 35;
-    }
-
     private static InstallationReceipt Normalize(InstallationReceipt receipt)
     {
         ArgumentNullException.ThrowIfNull(receipt);

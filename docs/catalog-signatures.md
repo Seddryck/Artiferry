@@ -51,6 +51,36 @@ the new source ID, keys and minimum revision, publish a v2 envelope alongside
 v1 at a distinct location, then switch consumers to the v2 overload. Each
 overload accepts only its own version. Never retry a failed v2 check as v1.
 
+## Publishing with durable revisions
+
+```csharp
+var publisher = new CatalogPublisher("production", signingKey, publisherStateDirectory);
+var expiry = DateTimeOffset.UtcNow.AddDays(7);
+var publication = await publisher.SignAsync(catalogBytes, expiry);
+await File.WriteAllBytesAsync("catalog.json.sig", publication.Signature);
+
+// Alternatively, stage and publish the connector ZIPs, catalog and signature together.
+var snapshot = await new ConnectorCatalogBuilder()
+    .BuildSignedAsync(inputDirectory, outputDirectory, publisher, expiry);
+Console.WriteLine(snapshot.Publication!.Revision);
+```
+
+The caller owns the RSA key. The default key ID is derived from its public
+key. Pass an explicit `keyId` for an alias. Each source starts at 1. The
+publisher takes an exclusive file lock, reads the previous reservation,
+flushes and atomically replaces the record, then releases the lock before
+signing. Revisions follow reservation order even if builds finish out of
+order. Cancellation, signing or publication failures can leave gaps.
+Rotation and clock changes do not affect the counter. Corruption or overflow
+stops publication. State contains no key material.
+
+All CI jobs for a feed must use one persistent directory with working
+cross-process locks and atomic same-directory renames. Keep it outside the
+published snapshot, restrict writes to the publisher and preserve the latest
+state across builds, including failures. Independent stores, parallel copies
+of a CI cache or a stale restore can reuse revisions. Serialize deployment
+or check the deployed revision before replacing a newer snapshot.
+
 ## Original signatures (v1)
 
 Use `CatalogSignature.Sign(catalogBytes, keyId, privateKey)` to create

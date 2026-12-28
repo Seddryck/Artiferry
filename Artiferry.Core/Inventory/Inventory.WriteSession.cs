@@ -4,7 +4,7 @@ public partial class Inventory
 {
     internal async Task<WriteSession> BeginWriteAsync(CancellationToken token)
     {
-        var lease = await AcquireWriteLockAsync(token).ConfigureAwait(false);
+        var lease = await FileWriteLock.AcquireAsync(path, token).ConfigureAwait(false);
         try
         {
             var entries = await ReadAsync(token).ConfigureAwait(false);
@@ -14,24 +14,6 @@ public partial class Inventory
         {
             await lease.DisposeAsync().ConfigureAwait(false);
             throw;
-        }
-    }
-
-    private async Task<FileStream> AcquireWriteLockAsync(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException exception) when (IsLockContention(exception))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), token).ConfigureAwait(false);
-            }
         }
     }
 
