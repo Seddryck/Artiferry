@@ -19,7 +19,7 @@ public static class CatalogSignature
     public static string DeriveKeyId(RSA publicKey)
     {
         ArgumentNullException.ThrowIfNull(publicKey);
-        return "sha256-" + Fingerprint(publicKey)[7..];
+        return "sha256-" + PublicKeyHash(publicKey);
     }
 
     public static byte[] Sign(ReadOnlySpan<byte> catalog, string keyId, RSA privateKey)
@@ -43,7 +43,7 @@ public static class CatalogSignature
         ValidateFingerprint(keyId, privateKey);
         sourceId = NormalizeSourceId(sourceId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        var expiration = expiresAt?.UtcDateTime.ToString(Timestamp, CultureInfo.InvariantCulture);
+        var expiration = FormatExpiration(expiresAt);
         var digest = HashPayload(catalog, sourceId, keyId, revision, expiration);
         var signature = privateKey.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
         return JsonSerializer.SerializeToUtf8Bytes(new
@@ -91,11 +91,26 @@ public static class CatalogSignature
             throw new ArgumentException("The fingerprint key ID does not match the supplied public key.", nameof(keyId));
     }
 
+    internal static CatalogSignatureVerification Verify(ReadOnlySpan<byte> catalog, ReadOnlyMemory<byte> detachedSignature,
+        IReadOnlyDictionary<string, byte[]> keys, CatalogHistory history)
+    {
+        if (!TryRead(detachedSignature, 2, out var envelope))
+            return new(CatalogSignatureStatus.MalformedSignature);
+        if (!keys.TryGetValue(envelope.KeyId, out var spki))
+            return new(CatalogSignatureStatus.UnknownKey, envelope.KeyId);
+
+        using var key = RSA.Create();
+        key.ImportSubjectPublicKeyInfo(spki, out _);
+        return VerifyEnvelope(catalog, envelope, key, history.SourceId, history.MinimumRevision, history.Clock);
+    }
+
     private static bool IsDerived(string keyId) => keyId.StartsWith("sha256-", StringComparison.OrdinalIgnoreCase);
 
-    private static string Fingerprint(RSA key) => Digest(SHA256.HashData(key.ExportSubjectPublicKeyInfo()));
+    private static string PublicKeyHash(RSA key)
+        => Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
 
-    private static string Digest(byte[] hash) => "sha256:" + Convert.ToHexString(hash).ToLowerInvariant();
+    private static string? FormatExpiration(DateTimeOffset? expiresAt)
+        => expiresAt?.UtcDateTime.ToString(Timestamp, CultureInfo.InvariantCulture);
 
     private static CatalogSignatureVerification VerifyCore(ReadOnlySpan<byte> catalog, ReadOnlyMemory<byte> detachedSignature,
         IReadOnlyDictionary<string, RSA> trustedPublicKeys, string? expectedSourceId, long minimumRevision, TimeProvider clock)
@@ -109,9 +124,16 @@ public static class CatalogSignature
         if (key is null)
             return new(CatalogSignatureStatus.UnknownKey, keyId);
 
+        return VerifyEnvelope(catalog, envelope, key, expectedSourceId, minimumRevision, clock);
+    }
+
+    private static CatalogSignatureVerification VerifyEnvelope(ReadOnlySpan<byte> catalog, Envelope envelope, RSA key,
+        string? expectedSourceId, long minimumRevision, TimeProvider clock)
+    {
+        var keyId = envelope.KeyId;
         var digest = expectedSourceId is null ? HashCatalog(catalog, keyId)
-            : HashPayload(catalog, envelope.SourceId!, keyId, envelope.Revision, envelope.Expiration);
-        string fingerprint;
+            : HashPayload(catalog, envelope.SourceId!, keyId, envelope.Revision, FormatExpiration(envelope.ExpiresAt));
+        string keyHash;
         try
         {
             if (key.KeySize is < MinimumKeySize or > MaximumKeySize || envelope.Signature.Length != (key.KeySize + 7) / 8
@@ -120,8 +142,8 @@ public static class CatalogSignature
             if (expectedSourceId is null)
                 return new(CatalogSignatureStatus.Valid, keyId);
 
-            fingerprint = Fingerprint(key);
-            if (IsDerived(keyId) && keyId != "sha256-" + fingerprint[7..])
+            keyHash = PublicKeyHash(key);
+            if (IsDerived(keyId) && keyId != "sha256-" + keyHash)
                 return new(CatalogSignatureStatus.InvalidSignature, keyId);
         }
         catch (CryptographicException)
@@ -138,7 +160,8 @@ public static class CatalogSignature
 
         return new(CatalogSignatureStatus.Valid, keyId)
         {
-            Claims = new(expectedSourceId, keyId, fingerprint, envelope.Revision, envelope.ExpiresAt, Digest(digest)),
+            Claims = new(expectedSourceId, keyId, "sha256:" + keyHash, envelope.Revision, envelope.ExpiresAt,
+                "sha256:" + Convert.ToHexString(digest).ToLowerInvariant()),
         };
     }
 
@@ -213,12 +236,13 @@ public static class CatalogSignature
             if (hasExpiry)
             {
                 if (!DateTimeOffset.TryParseExact(expiration, Timestamp, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+                    || FormatExpiration(parsed) != expiration)
                     return false;
                 expiresAt = parsed;
             }
 
-            envelope = new(keyId, bytes, sourceId, number, expiration, expiresAt);
+            envelope = new(keyId, bytes, sourceId, number, expiresAt);
             return true;
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException)
@@ -231,5 +255,5 @@ public static class CatalogSignature
         => fields.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private sealed record Envelope(string KeyId, byte[] Signature, string? SourceId = null, long Revision = 0,
-        string? Expiration = null, DateTimeOffset? ExpiresAt = null);
+        DateTimeOffset? ExpiresAt = null);
 }

@@ -19,6 +19,8 @@ public sealed class CatalogSource
 
     internal string? BaseDirectory { get; private init; }
 
+    internal ReadOnlyMemory<byte> Content { get; private init; }
+
     internal string? Path { get; private init; }
 
     // Windows can strip trailing dots and spaces during GetFullPath, before mirror validation.
@@ -29,6 +31,14 @@ public sealed class CatalogSource
     internal Assembly? Assembly { get; private init; }
 
     internal string? ResourceName { get; private init; }
+
+    /// <summary>Captures a private copy of catalog or detached signature bytes.</summary>
+    public static CatalogSource FromBytes(ReadOnlyMemory<byte> bytes, string? expectedSha256 = null, string? baseDirectory = null)
+        => new(CatalogSourceKind.Bytes, "catalog bytes", ValidateDigest(expectedSha256))
+        {
+            Content = bytes.ToArray(),
+            BaseDirectory = baseDirectory is null ? null : System.IO.Path.GetFullPath(baseDirectory),
+        };
 
     public static CatalogSource FromFile(string path, string? expectedSha256 = null)
     {
@@ -68,7 +78,7 @@ public sealed class CatalogSource
             BaseDirectory = baseDirectory is null ? null : System.IO.Path.GetFullPath(baseDirectory),
         };
 
-    private static string? ValidateDigest(string? expectedSha256)
+    internal static string? ValidateDigest(string? expectedSha256)
     {
         if (expectedSha256 is not null && (expectedSha256.Length != 64 || !expectedSha256.All(Uri.IsHexDigit)))
             throw new ArgumentException("The expected SHA-256 must contain 64 hexadecimal characters.", nameof(expectedSha256));

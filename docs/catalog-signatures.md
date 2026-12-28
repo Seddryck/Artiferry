@@ -1,5 +1,75 @@
 # Detached catalog signatures
 
+## Opening a signed catalog
+
+Use one `CatalogTrustPolicy` per publisher. This example starts with an
+existing catalog and its archives, a publisher's RSA signing key and a
+public key provisioned independently on the consumer. It uses the artifact
+from the [example catalog](catalog-1.0.json). Use real archives and digests
+for installation.
+
+```csharp
+using Artiferry.Core;
+using System.Security.Cryptography;
+
+// Publisher
+var publisher = new CatalogPublisher("partners", signingKey, publisherStateDirectory);
+var bytes = await File.ReadAllBytesAsync(catalogPath);
+var publication = await publisher.SignAsync(bytes, DateTimeOffset.UtcNow.AddDays(7));
+await File.WriteAllBytesAsync(catalogPath + ".sig", publication.Signature);
+
+// Consumer
+var keys = new Dictionary<string, RSA>
+{
+    [CatalogSignature.DeriveKeyId(trustedPublicKey)] = trustedPublicKey,
+};
+var policy = CatalogTrustPolicy.Signed("partners", CatalogSource.FromFile(catalogPath + ".sig"),
+    keys, consumerStateDirectory, minimumRevision: 1);
+var reader = new CatalogReader();
+var candidate = await reader.CheckAsync(CatalogSource.FromFile(catalogPath), policy);
+if (!candidate.Catalog.TryGetArtifact("sales-schema", "1.0", out _))
+    throw new InvalidDataException("Required artifact missing.");
+
+var accepted = await candidate.AcceptAsync();
+var inventory = await Inventory.OpenAsync<CatalogProvenance>(inventoryPath);
+var receipt = await accepted.Catalog.Artifact("sales-schema", "1.0")
+    .WithReceiptMetadata(accepted.Provenance)
+    .InstallAsync(destinationDirectory, inventory);
+```
+
+`CheckAsync` fetches the catalog once, verifies and parses those same bytes
+and leaves history unchanged. Check all candidate feeds and resolve host
+conflicts before accepting any. Each `AcceptAsync` commits one source
+independently. There is no transaction spanning feeds. A host without
+additional checks can use `await reader.OpenAsync(source, policy)`.
+Files, HTTPS, embedded resources and private copies made by
+`CatalogSource.FromBytes` work as catalog and signature inputs.
+
+| Policy | Required evidence |
+| --- | --- |
+| `CatalogTrustPolicy.Signed(...)` | A v2 signature from this source's allowed keys and a snapshot that passes history checks. |
+| `CatalogTrustPolicy.PinnedSha256("partners", pin)` | The exact SHA-256 of the catalog, given as 64 hex digits. |
+| `CatalogTrustPolicy.Unsigned("local")` | Explicit opt-in to unauthenticated input. Only catalog format checks apply. |
+
+Supply unpinned locations when setting a policy. A matching existing
+catalog pin is also allowed with the pinned policy. Conflicting settings
+fail before fetching. A missing signature, verification failure or
+unavailable history stops the signed operation. Never retry under a weaker
+policy. Existing `Catalog.OpenAsync` and `CatalogReader.ReadAsync` retain
+their original behavior.
+
+During rotation, include both public keys under distinct IDs in this
+feed's dictionary, publish the next revision with the new key, then remove
+the old key in the next policy. Policies capture the public keys at
+construction. Recreate the policy when trust changes. Each fingerprint ID
+must match the actual public key.
+
+`CatalogProvenance` records publisher ID, trust mode and SHA-256 of the
+original catalog bytes. Signed snapshots also record verified key ID, key
+fingerprint, revision and expiry if provided. The publisher ID is separate
+from the artifact download source stored in `receipt.Source`. Hosts can
+also include provenance in their own `IArtifactMetadata` type.
+
 ## Source-bound signatures (v2)
 
 Use the overloads with a source ID for new feeds. Both sides choose the same

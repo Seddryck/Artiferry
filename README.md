@@ -12,6 +12,8 @@ mirror bundles.
 The `artiferry apply` command reproduces installations from a copy of an
 inventory. See [applying a lock file](docs/apply.md), the
 [catalog format](docs/catalog.md) and the [example](docs/catalog-1.0.json).
+To sign a feed, reject stale revisions and record installation provenance,
+see [opening a signed catalog](docs/catalog-signatures.md#opening-a-signed-catalog).
 
 ## Contributing
 

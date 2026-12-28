@@ -46,6 +46,11 @@ Pass a `CatalogSource` to `Catalog.OpenAsync`. Use `CatalogSource.FromFile`
 for a local file, `CatalogSource.FromHttps` for an HTTPS address, or
 `CatalogSource.FromEmbeddedResource` for an assembly resource.
 
+To select a trust policy per publisher, use `CatalogReader.OpenAsync`
+or check candidates with `CatalogReader.CheckAsync` before accepting them.
+See [opening a signed catalog](catalog-signatures.md#opening-a-signed-catalog)
+for pinned, signed and explicitly unsigned feeds.
+
 ## Reading catalog bytes
 
 After authenticating a snapshot, pass the same `ReadOnlyMemory<byte>` or
