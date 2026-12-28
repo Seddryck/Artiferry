@@ -81,6 +81,37 @@ state across builds, including failures. Independent stores, parallel copies
 of a CI cache or a stale restore can reuse revisions. Serialize deployment
 or check the deployed revision before replacing a newer snapshot.
 
+## Consumer history
+
+After verification, pass the returned `VerifiedCatalogClaims` to a
+`CatalogHistory` for that source. `CheckAsync` reads without writing.
+Parse and validate the same bytes and check any other candidate feeds
+before calling `AcceptAsync`. Discard rejected candidates. Acceptance
+locks the source and checks the current history, minimum revision and
+expiration again. A competing writer can invalidate a prior check.
+
+```csharp
+var history = new CatalogHistory("production", consumerStateDirectory, minimumRevision: 42);
+await history.CheckAsync(claims);
+var catalog = await Catalog.OpenAsync(catalogBytes, baseDirectory: snapshotDirectory);
+ValidateForHost(catalog);
+await history.AcceptAsync(claims);
+```
+
+History remembers the highest accepted revision and its payload digest
+across restarts and key rotation. Re-signing the identical payload with
+the same key ID is idempotent. Changing a claim, including the key ID or
+expiry, requires a new revision. Consumer records are independent of
+publisher reservations. Use durable storage with the same lock and rename
+guarantees. Protect the directory from deletion, rollback and unauthorized
+writes. Its checksum detects accidental damage only. Restore corrupt or
+inaccessible state from a trusted current backup before retrying.
+
+On first use, or after state loss, a valid older snapshot can satisfy the
+policy. Provision a known recent minimum revision independently and keep
+the consumer clock accurate. The default minimum of 1 provides no extra
+first-use protection.
+
 ## Original signatures (v1)
 
 Use `CatalogSignature.Sign(catalogBytes, keyId, privateKey)` to create
