@@ -6,4 +6,7 @@ public enum CatalogSignatureStatus
     MalformedSignature,
     UnknownKey,
     InvalidSignature,
+    SourceMismatch,
+    RevisionTooLow,
+    Expired,
 }

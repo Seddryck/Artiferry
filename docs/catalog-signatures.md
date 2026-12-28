@@ -1,5 +1,58 @@
 # Detached catalog signatures
 
+## Source-bound signatures (v2)
+
+Use the overloads with a source ID for new feeds. Both sides choose the same
+stable publisher ID independently of URLs, mirrors and artifact source names.
+For example, given the original `byte[] catalogBytes` and an RSA signing key,
+the following signs and verifies one snapshot.
+
+```csharp
+var id = CatalogSignature.DeriveKeyId(signingKey);
+var signature = CatalogSignature.Sign(catalogBytes, id, signingKey,
+    "production", revision: 42, expiresAt: DateTimeOffset.UtcNow.AddDays(7));
+
+// Provision this public key through a trusted channel on the consumer.
+using var publicKey = RSA.Create();
+publicKey.ImportSubjectPublicKeyInfo(signingKey.ExportSubjectPublicKeyInfo(), out _);
+var keys = new Dictionary<string, RSA> { [id] = publicKey };
+var result = CatalogSignature.Verify(catalogBytes, signature, keys,
+    expectedSourceId: "production", minimumRevision: 42, timeProvider: TimeProvider.System);
+if (result.Claims is not { } claims)
+    throw new InvalidDataException($"Catalog signature failed ({result.Status}).");
+Console.WriteLine($"{claims.SourceId} revision {claims.Revision} {claims.PayloadDigest}");
+```
+
+The UTF-8 JSON envelope is limited to 16 KiB. It uses the four fields below
+with integer `schemaVersion` set to `2`, plus `sourceId`, `revision` and
+optionally `expiresAt`. Duplicate, unknown, null and missing required fields
+are invalid. Field order and JSON whitespace have no significance.
+
+- IDs contain 1–128 ASCII letters, digits, periods, underscores or hyphens.
+  Source IDs are lowercased at API boundaries and must be lowercase on the
+  wire. Spaces are invalid. Key IDs are ordinal and case-sensitive. The
+  `sha256-` prefix is reserved in v2 for the lowercase hex SHA-256 of DER
+  SubjectPublicKeyInfo, as returned by `DeriveKeyId` with that prefix.
+- Revisions are integers from 1 through 9223372036854775807. The configured
+  minimum is inclusive. Expiration uses UTC with seven fractional digits,
+  e.g. `2030-01-02T03:04:05.0000123Z`. The signer converts offsets to UTC.
+  A snapshot expires exactly at this instant. Omit the field for no expiry.
+- Sign the SHA-256 of the ASCII header
+  `Artiferry.CatalogSignature/v2\n{sourceId}\n{keyId}\n{revision}\n{expiresAt}\n`
+  immediately followed by the unmodified catalog bytes. Each `\n` is one LF.
+  Use invariant decimal with no leading zeroes and an empty final line for
+  absent expiration. `PayloadDigest` is this same hash, independent of RSA-PSS
+  randomness. Digests and public key fingerprints use `sha256:` and lowercase hex.
+
+Verification checks the signature before reporting `SourceMismatch`,
+`RevisionTooLow` or `Expired`. Only a successful v2 check returns claims.
+The low-level functions keep no revision state. To migrate, distribute
+the new source ID, keys and minimum revision, publish a v2 envelope alongside
+v1 at a distinct location, then switch consumers to the v2 overload. Each
+overload accepts only its own version. Never retry a failed v2 check as v1.
+
+## Original signatures (v1)
+
 Use `CatalogSignature.Sign(catalogBytes, keyId, privateKey)` to create
 a detached signature document as UTF-8 bytes. Use
 `CatalogSignature.Verify(catalogBytes, signatureBytes, trustedPublicKeys)`
