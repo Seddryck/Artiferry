@@ -23,11 +23,14 @@ internal sealed class CatalogRevisionStore
 
     internal Task<FileStream> LockAsync(CancellationToken token) => FileWriteLock.AcquireAsync(path, token);
 
-    internal async Task<Entry?> ReadAsync(CancellationToken token)
+    internal async Task<Entry?> ReadAsync(CancellationToken token, bool allowMissingDirectory = false)
     {
         token.ThrowIfCancellationRequested();
         try
         {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw InvalidState();
+
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
             if (stream.Length is 0 or > 4096)
                 throw InvalidState();
@@ -47,6 +50,10 @@ internal sealed class CatalogRevisionStore
             return new(revision, digest);
         }
         catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException) when (allowMissingDirectory && IsNewDirectory())
         {
             return null;
         }
@@ -88,6 +95,24 @@ internal sealed class CatalogRevisionStore
     }
 
     private InvalidDataException InvalidState() => new($"Corrupt catalog revision state for source '{sourceId}'.");
+
+    // A read-only first check may precede directory creation. A file in the
+    // path or an unavailable volume must not look like an empty history.
+    private bool IsNewDirectory()
+    {
+        for (var parent = directory; parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            try
+            {
+                return (File.GetAttributes(parent) & FileAttributes.Directory) != 0;
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+            }
+        }
+
+        return false;
+    }
 
     // Detect accidental damage even when the file is still valid JSON.
     private string Checksum(long revision, string? digest)

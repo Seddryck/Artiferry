@@ -22,6 +22,20 @@ public class CatalogHistoryTest
     }
 
     [Test]
+    public async Task Check_RejectsAnInaccessiblePathInsteadOfAssumingFirstUse()
+    {
+        using var root = new TestDirectory();
+        using var key = RSA.Create(2048);
+        var blocked = Path.Combine(root.Path, "file");
+        await File.WriteAllTextAsync(blocked, "keep");
+        var history = new CatalogHistory("prod", Path.Combine(blocked, "history"));
+        var claims = Claims(key, 1);
+        Assert.ThrowsAsync(Is.InstanceOf<IOException>().Or.InstanceOf<UnauthorizedAccessException>(), () => history.CheckAsync(claims));
+        Assert.ThrowsAsync(Is.InstanceOf<IOException>().Or.InstanceOf<UnauthorizedAccessException>(), () => history.AcceptAsync(claims));
+        Assert.That(await File.ReadAllTextAsync(blocked), Is.EqualTo("keep"));
+    }
+
+    [Test]
     public async Task Accept_RejectsReplaysAndConflictsAfterRestartAndRotation()
     {
         using var root = new TestDirectory();

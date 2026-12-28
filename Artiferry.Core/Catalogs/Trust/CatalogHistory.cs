@@ -4,7 +4,6 @@ namespace Artiferry.Core;
 public sealed class CatalogHistory
 {
     private readonly CatalogRevisionStore store;
-    private readonly string directory;
 
     public CatalogHistory(string sourceId, string stateDirectory, long minimumRevision = 1, TimeProvider? timeProvider = null)
     {
@@ -12,8 +11,7 @@ public sealed class CatalogHistory
         SourceId = CatalogSignature.NormalizeSourceId(sourceId);
         MinimumRevision = minimumRevision;
         Clock = timeProvider ?? TimeProvider.System;
-        directory = DirectoryPaths.Normalize(stateDirectory);
-        store = new(directory, SourceId, publisher: false);
+        store = new(stateDirectory, SourceId, publisher: false);
     }
 
     public string SourceId { get; }
@@ -26,16 +24,7 @@ public sealed class CatalogHistory
     public async Task CheckAsync(VerifiedCatalogClaims claims, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        CatalogRevisionStore.Entry? current;
-        try
-        {
-            current = await store.ReadAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DirectoryNotFoundException) when (!File.Exists(directory))
-        {
-            current = null;
-        }
-
+        var current = await store.ReadAsync(cancellationToken, allowMissingDirectory: true).ConfigureAwait(false);
         Validate(claims, current);
     }
 
