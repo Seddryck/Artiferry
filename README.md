@@ -15,6 +15,37 @@ inventory. See [applying a lock file](docs/apply.md), the
 To sign a feed, reject stale revisions and record installation provenance,
 see [opening a signed catalog](docs/catalog-signatures.md#opening-a-signed-catalog).
 
+## Inspect installed artifacts
+
+Use `inventory.InspectAsync(directory)` to check a single installation.
+An untracked directory returns null. A tracked directory that disappeared
+returns a result with status `Missing`. To inspect one inventory snapshot
+in receipt order, supply an optional host check to `InspectAllAsync`.
+
+```csharp
+var inventory = await Inventory.OpenAsync(inventoryPath);
+var results = await inventory.InspectAllAsync((receipt, files, token) =>
+{
+    IReadOnlyList<ArtifactViolation> issues = files.Any(file => file.Name == "manifest.json")
+        ? []
+        : [new("missing-manifest", "Missing manifest", "manifest.json")];
+    return ValueTask.FromResult(issues);
+});
+foreach (var result in results)
+    Console.WriteLine($"{result.Receipt.Artifact} {result.Status}");
+```
+
+Checks can read typed receipt metadata and open files by their relative,
+slash-separated names. Dispose streams inside the callback. A directory
+that can be enumerated and passes the supplied checks is `Healthy`. Use a
+callback for content and integrity checks. A file in place of the directory
+or a validation failure is `Invalid`. Enumeration errors and symbolic links
+or reparse points at or inside the installation are `Unreadable`.
+
+Inspection leaves the installation and inventory unchanged. It takes no
+write lock. Use trusted inventory paths and avoid concurrent directory
+changes during inspection.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and
