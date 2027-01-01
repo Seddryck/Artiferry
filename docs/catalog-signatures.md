@@ -92,6 +92,46 @@ Omitting metadata preserves the previous receipt metadata. If the version
 doesn't change, the update leaves the receipt untouched even when you supply
 new metadata.
 
+## Combining catalogs
+
+Use an independent policy for each feed. Here `policy` is the signed policy
+above and the optional internal catalog has an independently configured pin.
+
+```csharp
+var combined = await reader.OpenCompositeAsync([
+    new CatalogFeed(CatalogSource.FromFile(catalogPath), policy),
+    new CatalogFeed(CatalogSource.FromFile(internalPath),
+        CatalogTrustPolicy.PinnedSha256("internal", internalPin), Optional: true),
+]);
+
+foreach (var sourceId in combined.UnavailableSources)
+    Console.WriteLine($"Unavailable catalog {sourceId}");
+
+var publisher = combined.GetPublisher("sales-schema");
+var receipt = await combined.Artifact("sales-schema")
+    .WithReceiptMetadata(publisher.Provenance)
+    .InstallAsync(destinationDirectory, inventory);
+```
+
+Enumerate `combined.Artifacts` for the selected versions. The publisher's
+original catalog resolves its own source names and relative paths. For an
+update, use that publisher's catalog and check the recorded publisher ID
+against the selected one if your application requires continuity.
+
+An artifact ID belongs to one publisher across all versions. Matching is
+ordinal and case-sensitive. Duplicate ownership fails by default. To choose
+explicitly, pass `resolveConflict: (id, publishers) => publishers.Single(p => p.SourceId == "partners").SourceId`.
+Only the selected publisher's versions appear. A `validate` callback can
+reject additional conflicts such as duplicate aliases by throwing before
+any history advances. Use the listing for installation only after the method
+returns successfully.
+
+Optional feeds that fail to load or verify are omitted. Configuration
+errors, cancellation and acceptance failures stop the operation. After
+validation, each checked feed commits its own history in input order,
+including feeds that lost a conflict. An acceptance failure can leave
+earlier commits in place.
+
 ## Source-bound signatures (v2)
 
 Use the overloads with a source ID for new feeds. Both sides choose the same
