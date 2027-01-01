@@ -11,6 +11,29 @@ public sealed class ConnectorCatalogBuilder
         RSA signingKey, string keyId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(signingKey);
+        return await BuildCoreAsync(inputDirectory, outputDirectory,
+            bytes => Task.FromResult(CatalogSignature.Sign(bytes, keyId, signingKey)), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Publishes a v2 snapshot using a durable revision reservation.</summary>
+    public async Task<ConnectorCatalogBuildResult> BuildSignedAsync(string inputDirectory, string outputDirectory,
+        CatalogPublisher publisher, DateTimeOffset? expiresAt = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(publisher);
+        CatalogPublication? publication = null;
+        var result = await BuildCoreAsync(inputDirectory, outputDirectory, SignAsync, cancellationToken).ConfigureAwait(false);
+        return result with { Publication = publication };
+
+        async Task<byte[]> SignAsync(byte[] bytes)
+        {
+            publication = await publisher.SignAsync(bytes, expiresAt, cancellationToken).ConfigureAwait(false);
+            return publication.Signature;
+        }
+    }
+
+    private static async Task<ConnectorCatalogBuildResult> BuildCoreAsync(string inputDirectory, string outputDirectory,
+        Func<byte[], Task<byte[]>> signAsync, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var input = DirectoryPaths.Normalize(inputDirectory);
         var output = DirectoryPaths.Normalize(outputDirectory);
@@ -52,7 +75,7 @@ public sealed class ConnectorCatalogBuilder
         var catalog = CatalogWriter.Write(output, "archives", null,
             artifacts.OrderBy(item => item.Id, StringComparer.Ordinal).ThenBy(item => item.Version, StringComparer.Ordinal));
         cancellationToken.ThrowIfCancellationRequested();
-        var signature = CatalogSignature.Sign(catalog, keyId, signingKey);
+        var signature = await signAsync(catalog).ConfigureAwait(false);
         await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, CatalogWriter.DefaultFileName), catalog, cancellationToken).ConfigureAwait(false);
         await File.WriteAllBytesAsync(Path.Combine(stage.StagingPath, SignatureFileName), signature, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Artiferry.Core;
 
-public sealed class CatalogReader
+public sealed partial class CatalogReader
 {
     private static readonly HttpClient SharedClient = new();
     private readonly HttpClient httpClient;
@@ -66,6 +66,28 @@ public sealed class CatalogReader
     private async Task<(CatalogInspection Inspection, CatalogDocument? Document)> LoadAsync(
         CatalogSource source, CancellationToken cancellationToken, Stream? stream = null, ReadOnlyMemory<byte>? bytes = null)
     {
+        var (input, failure) = await FetchAsync(source, cancellationToken, stream, bytes).ConfigureAwait(false);
+        if (failure is not null)
+            return (failure, null);
+
+        var integrity = CatalogIntegrity.NotConfigured;
+        if (source.ExpectedSha256 is { } expected)
+        {
+            if (!Convert.ToHexString(SHA256.HashData(input.Span)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            {
+                return (new(source, CatalogInspectionStatus.IntegrityCheckFailed, CatalogIntegrity.Mismatch,
+                    CatalogDiagnosticCode.DigestMismatch), null);
+            }
+
+            integrity = CatalogIntegrity.Verified;
+        }
+
+        return Parse(source, input, integrity);
+    }
+
+    private async Task<(ReadOnlyMemory<byte> Input, CatalogInspection? Failure)> FetchAsync(
+        CatalogSource source, CancellationToken cancellationToken, Stream? stream = null, ReadOnlyMemory<byte>? bytes = null)
+    {
         ArgumentNullException.ThrowIfNull(source);
         cancellationToken.ThrowIfCancellationRequested();
         var integrity = source.ExpectedSha256 is null ? CatalogIntegrity.NotConfigured : CatalogIntegrity.NotChecked;
@@ -99,17 +121,15 @@ public sealed class CatalogReader
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (source.ExpectedSha256 is { } expected)
-        {
-            if (!Convert.ToHexString(SHA256.HashData(input.Span)).Equals(expected, StringComparison.OrdinalIgnoreCase))
-            {
-                return (new(source, CatalogInspectionStatus.IntegrityCheckFailed, CatalogIntegrity.Mismatch,
-                    CatalogDiagnosticCode.DigestMismatch), null);
-            }
+        return (input, null);
 
-            integrity = CatalogIntegrity.Verified;
-        }
+        (ReadOnlyMemory<byte>, CatalogInspection) Unavailable(CatalogDiagnosticCode diagnostic)
+            => (default, new(source, CatalogInspectionStatus.Unavailable, integrity, diagnostic));
+    }
 
+    private static (CatalogInspection Inspection, CatalogDocument? Document) Parse(
+        CatalogSource source, ReadOnlyMemory<byte> input, CatalogIntegrity integrity)
+    {
         try
         {
             var document = CatalogDocument.Parse(input, source.BaseDirectory ?? Path.GetDirectoryName(source.Path));
@@ -129,15 +149,14 @@ public sealed class CatalogReader
             return Invalid(CatalogDiagnosticCode.InvalidDocument);
         }
 
-        (CatalogInspection, CatalogDocument?) Unavailable(CatalogDiagnosticCode diagnostic)
-            => (new(source, CatalogInspectionStatus.Unavailable, integrity, diagnostic), null);
-
         (CatalogInspection, CatalogDocument?) Invalid(CatalogDiagnosticCode diagnostic)
             => (new(source, CatalogInspectionStatus.InvalidCatalog, integrity, diagnostic), null);
     }
 
     private async Task<ReadOnlyMemory<byte>> ReadBytesAsync(CatalogSource source, CancellationToken cancellationToken)
     {
+        if (source.Kind == CatalogSourceKind.Bytes)
+            return source.Content;
         if (source.Kind == CatalogSourceKind.File)
             return await File.ReadAllBytesAsync(source.Path!, cancellationToken).ConfigureAwait(false);
         if (source.Kind == CatalogSourceKind.Https)
