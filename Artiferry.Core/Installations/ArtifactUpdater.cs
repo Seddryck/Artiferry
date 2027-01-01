@@ -34,6 +34,8 @@ public sealed class ArtifactUpdater
 
     internal ArtifactVersionConstraints Constraints { get; init; }
 
+    internal IArtifactMetadata? ReceiptMetadata { get; init; }
+
     public ArtifactUpdater AddValidation(ArtifactValidation validation)
     {
         validations.Add(validation);
@@ -108,10 +110,11 @@ public sealed class ArtifactUpdater
     private async Task<InstallationReceipt> ApplyUnderLockAsync(
         Inventory.WriteSession session, UpdatePlan plan, ArtifactSource target, ArtifactValidation[] callbacks, CancellationToken cancellationToken)
     {
+        inventory.ValidateMetadata(plan.ReceiptMetadata);
         var fetcher = plan.SourceOptions.Bind(target, createFetcher);
 
         var installer = new ArtifactInstaller(fetcher);
-        var receipt = await installer.InstallCoreAsync(plan.Current.Directory, null, replaceExisting: true,
+        var receipt = await installer.InstallCoreAsync(plan.Current.Directory, plan.ReceiptMetadata, replaceExisting: true,
             callbacks, cancellationToken).ConfigureAwait(false);
         return await session.RecordCommittedAsync(receipt).ConfigureAwait(false);
     }
@@ -123,12 +126,13 @@ public sealed class ArtifactUpdater
         {
             var rejected = new List<ArtifactCompatibilityResult>();
             var latest = FindNewerStableVersion(current, rejected, cancellationToken);
-            return new(current, latest is null ? null : ResolveSource(latest), rejected.AsReadOnly(), sourceOptions);
+            return new(current, latest is null ? null : ResolveSource(latest), rejected.AsReadOnly(), sourceOptions, ReceiptMetadata);
         }
 
         var entry = catalog.ResolveExact(current.Artifact, targetVersion, hostContext, Constraints, current.Version);
 
-        return new(current, targetVersion == current.Version ? null : ResolveSource(entry), sourceOptions: sourceOptions);
+        return new(current, targetVersion == current.Version ? null : ResolveSource(entry),
+            sourceOptions: sourceOptions, receiptMetadata: ReceiptMetadata);
 
         ArtifactSource ResolveSource(ArtifactEntry selected) => (sourceOptions ?? ArtifactSourceOptions.Configuration.Default).Resolve(selected);
     }
