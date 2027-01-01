@@ -173,6 +173,66 @@ public class InstallationMetadataTest
         Assert.That(Directory.Exists(directory), Is.False);
     }
 
+    [Test]
+    public async Task Update_ReplacesProvenanceOnlyWhenTheVersionChanges()
+    {
+        using var root = new TestDirectory();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.1", ZipTestData.Create(("next.txt", "next"))));
+        var path = Path.Combine(root.Path, "inventory.json");
+        var inventory = new Inventory<CatalogProvenance>(path);
+        var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
+        var original = new CatalogProvenance("partners", CatalogTrustMode.Signed, new string('a', 64), Revision: 1);
+        var next = original with { CatalogDigest = new string('b', 64), Revision = 2 };
+        await inventory.RecordAsync(new("sales-schema", "1.0", "offline", directory) { Metadata = original });
+
+        var receipt = await inventory.Artifact("sales-schema").WithReceiptMetadata(next).UpdateAsync(catalog);
+
+        Assert.That(receipt.Version, Is.EqualTo("1.1"));
+        Assert.That(receipt.Metadata, Is.EqualTo(next));
+        var unchanged = await inventory.Artifact("sales-schema").WithReceiptMetadata(original).UpdateAsync(catalog);
+        Assert.That(unchanged, Is.EqualTo(receipt));
+        var reopened = await Inventory.OpenAsync<CatalogProvenance>(path);
+        Assert.That(await reopened.FindAsync(directory), Is.EqualTo(receipt));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task UpdatePlan_CapturesMetadataWithoutChangingInventory(bool configureRequest)
+    {
+        using var root = new TestDirectory();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.1", ZipTestData.Create(("next.txt", "next"))));
+        var inventory = new Inventory<HostMetadata>(Path.Combine(root.Path, "inventory.json"));
+        var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
+        var current = new InstallationReceipt("sales-schema", "1.0", "offline", directory);
+        await inventory.RecordAsync(current);
+        var updater = new ArtifactUpdater(catalog, inventory);
+        var metadata = new HostMetadata(true);
+        var plan = configureRequest
+            ? await inventory.Artifact("sales-schema").WithReceiptMetadata(metadata).PlanAsync(catalog, "1.1")
+            : (await updater.PlanAsync(directory)).WithReceiptMetadata(metadata);
+
+        Assert.That(await inventory.FindAsync(directory), Is.EqualTo(current));
+        var receipt = await updater.ApplyAsync(plan);
+        Assert.That(receipt.Metadata, Is.EqualTo(metadata));
+        Assert.That(await inventory.FindAsync(directory), Is.EqualTo(receipt));
+    }
+
+    [Test]
+    public async Task Update_RejectsWrongMetadataTypeBeforeFetching()
+    {
+        using var root = new TestDirectory();
+        var catalog = await OfflineTestCatalog.CreateAsync(root.Path, ("1.1", ZipTestData.Create(("next.txt", "next"))));
+        var inventory = new Inventory<HostMetadata>(Path.Combine(root.Path, "inventory.json"));
+        var directory = Directory.CreateDirectory(Path.Combine(root.Path, "installed")).FullName;
+        var current = new InstallationReceipt("sales-schema", "1.0", "offline", directory);
+        await inventory.RecordAsync(current);
+        var updater = new ArtifactUpdater(catalog, inventory, _ => throw new AssertionException("Unexpected fetcher creation."));
+        var plan = await updater.PlanAsync(directory);
+
+        Assert.ThrowsAsync<ArgumentException>(() => updater.ApplyAsync(plan.WithReceiptMetadata(new CommitMetadata())));
+        Assert.That(await inventory.FindAsync(directory), Is.EqualTo(current));
+    }
+
     public sealed record HostMetadata(bool Active = false) : IArtifactMetadata;
 
     public sealed class CommitMetadata : IArtifactMetadata

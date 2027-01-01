@@ -70,6 +70,28 @@ fingerprint, revision and expiry if provided. The publisher ID is separate
 from the artifact download source stored in `receipt.Source`. Hosts can
 also include provenance in their own `IArtifactMetadata` type.
 
+When a newer snapshot has been accepted, attach its provenance to the update
+so the new version and its publisher information are recorded together.
+
+```csharp
+var updated = await inventory.Artifact("sales-schema")
+    .WithReceiptMetadata(accepted.Provenance)
+    .UpdateAsync(accepted.Catalog, destinationDirectory: destinationDirectory);
+```
+
+For a separate preview and apply step, the request's `PlanAsync` captures the
+metadata. You can also attach it to a copy of an existing plan before applying.
+
+```csharp
+var updater = new ArtifactUpdater(accepted.Catalog, inventory);
+var plan = await updater.PlanAsync(destinationDirectory);
+var updated = await updater.ApplyAsync(plan.WithReceiptMetadata(accepted.Provenance));
+```
+
+Omitting metadata preserves the previous receipt metadata. If the version
+doesn't change, the update leaves the receipt untouched even when you supply
+new metadata.
+
 ## Source-bound signatures (v2)
 
 Use the overloads with a source ID for new feeds. Both sides choose the same

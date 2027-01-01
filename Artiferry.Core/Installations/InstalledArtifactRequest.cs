@@ -9,6 +9,7 @@ public sealed class InstalledArtifactRequest
     private readonly string? version;
     private readonly ArtifactSourceOptions sourceOptions = new();
     private ArtifactVersionConstraints constraints;
+    private IArtifactMetadata? receiptMetadata;
 
     internal InstalledArtifactRequest(Inventory inventory, string id, string? version)
     {
@@ -34,6 +35,14 @@ public sealed class InstalledArtifactRequest
     public InstalledArtifactRequest WithUpdatePolicy(UpdatePolicy policy)
     {
         constraints = constraints.WithPolicy(policy);
+        return this;
+    }
+
+    /// <summary>Replaces receipt metadata on successful updates, including updates applied from a plan.</summary>
+    public InstalledArtifactRequest WithReceiptMetadata(IArtifactMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        receiptMetadata = metadata;
         return this;
     }
 
@@ -84,5 +93,9 @@ public sealed class InstalledArtifactRequest
             .UpdateSelectedAsync(id, version, targetVersion, destinationDirectory, sourceOptions.Capture(), cancellationToken);
 
     private ArtifactUpdater CreateUpdater(Catalog catalog, ArtifactHostContext? hostContext)
-        => new(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault) { Constraints = constraints };
+        => new(catalog, inventory, hostContext, ArtifactFetcher.CreateDefault)
+        {
+            Constraints = constraints,
+            ReceiptMetadata = receiptMetadata,
+        };
 }
